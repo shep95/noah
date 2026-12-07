@@ -95,9 +95,9 @@ const LOOK_SCRIPT = `var l=null;try{l=localStorage.getItem(${JSON.stringify(WALL
 // script and keep the url they asked for.
 const LANGUAGE_SCRIPT = `(function(){var L=${JSON.stringify(LANGUAGE_CODES)};var p=location.pathname;if(L.indexOf(p.split('/')[1])>-1)return;var s=null;try{s=localStorage.getItem(${JSON.stringify(LANGUAGE_STORAGE_KEY)})}catch(e){}var w=s||(navigator.language||'').split('-')[0].toLowerCase();if(w&&w!=='en'&&L.indexOf(w)>-1){location.replace('/'+w+(p==='/'?'':p)+location.search+location.hash)}})()`
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
-  const nonce = headers().get('x-nonce') ?? undefined
-  const language = currentLanguage()
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const nonce = (await headers()).get('x-nonce') ?? undefined
+  const language = await currentLanguage()
   return (
     // The look script sets data-look on this element before React hydrates.
     <html
