@@ -1,5 +1,5 @@
 // The site speaks sixteen languages. A language lives in the first path
-// segment (/es, /ja/download); English has no prefix. middleware.ts strips the
+// segment (/es, /ja/download); English has no prefix. proxy.ts strips the
 // prefix and passes the language on in a header, so every page is one file.
 // The home and download pages are translated whole; the long pages keep their
 // English body under a translated frame and say so in one line.

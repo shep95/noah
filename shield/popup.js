@@ -317,7 +317,7 @@ function render(state) {
   byId("watch-note").textContent = "Other extensions that could record the screen are listed under settings.";
   Shield.send({ type: "report.weekly" }).then((report) => { if (report && report.text) byId("week").textContent = "This week: " + report.text; });
 
-  const persona = settings.persona || { enabled: true, autoSeed: true };
+  const persona = settings.persona || { enabled: false, autoSeed: false };
   byId("persona-enabled").checked = Boolean(persona.enabled);
   byId("persona-autoseed").checked = Boolean(persona.autoSeed);
   byId("persona-status").textContent = persona.enabled ? (persona.autoSeed ? "on · auto-seed" : "on · manual") : "off";

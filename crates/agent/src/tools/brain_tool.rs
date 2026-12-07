@@ -27,8 +27,8 @@ const MAX_MATCHES: usize = 24;
 pub struct BrainToolInput {
     /// `index`, `section` or `search`.
     pub action: BrainAction,
-    /// For `section`: a section number (`21`) or the start of its title
-    /// (`hacker taxonomy`). For `search`: the words to find, in any order.
+    /// For `section`: a section number (`7`) or the start of its title
+    /// (`axrlen`). For `search`: the words to find, in any order.
     #[serde(default)]
     pub query: String,
 }

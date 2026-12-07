@@ -889,7 +889,7 @@ impl MultiWorkspace {
             .map(|(_, workspace)| workspace.clone())
     }
 
-    /// Shows one of noah's own folders (asherin.chat, the board, asherin.eye)
+    /// Shows one of noah's own folders (asherin.chat, the board)
     /// as a workspace in this window, beside the person's project rather than
     /// in a window of its own, making it if it isn't open yet. The folder is
     /// noah's, so it opens trusted rather than in Restricted Mode, where

@@ -159,12 +159,13 @@ export default async function StatsPage() {
             Counted here, on this site, without cookies, ip addresses or any third party. A visit is one page
             opened; &ldquo;came back&rdquo; means the browser had been here before. Nothing identifies a person.
           </p>
-          {!configured && (
-            <p>
-              Counting has not started: the site has no store to count in. In the Vercel project, open Storage,
-              add an Upstash Redis database and connect it to this project; it sets <code>KV_REST_API_URL</code>{' '}
-              and <code>KV_REST_API_TOKEN</code>, and the next deploy starts counting. This page fills in from
-              the first visit after that.
+          {/* Visitors see a plain note; the setup steps are only for the person
+              running a preview or local copy, never on the public site. */}
+          {!configured && <p>Counting hasn&rsquo;t started yet. Check back soon.</p>}
+          {!configured && process.env.VERCEL_ENV !== 'production' && (
+            <p className="l-doc-meta">
+              setup: in the Vercel project, open Storage, add an Upstash Redis database and connect it; it sets{' '}
+              <code>KV_REST_API_URL</code> and <code>KV_REST_API_TOKEN</code>, and the next deploy starts counting.
             </p>
           )}
           {configured && failure && <p>The store did not answer just now ({failure}). Reload in a moment.</p>}
