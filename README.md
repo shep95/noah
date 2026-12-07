@@ -1,6 +1,3 @@
-> [!IMPORTANT]
-> Remove this line to confirm you've reviewed this PR before submitting.
-
 <p align="center"><img src="docs/readme/hero.svg" alt="noah" width="100%"></p>
 
 # noah

@@ -51,3 +51,7 @@ open(path, "w").write(text)
 PY
 
 script/write-release-manifest "$downloads" "$base_url"
+
+# Refuse to finish with a release that disagrees with itself: installed copies
+# would fail every update check.
+script/check-downloads "$site"

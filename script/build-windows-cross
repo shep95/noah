@@ -11,7 +11,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${1:-$(script/get-crate-version zed)}"
+# The installer, Settings > Apps and the release manifest all name a release by
+# its build date, like 2026.11.21, never the crate version noah inherited.
+# The build number, which noah's updater compares, is the commit time.
+export NOAH_BUILD="${NOAH_BUILD:-$(git log -1 --format=%ct)}"
+VERSION="${1:-$(date -u -d "@$NOAH_BUILD" +%Y.%-m.%-d 2>/dev/null || date -u -r "$NOAH_BUILD" +%Y.%-m.%-d)}"
 # gnullvm rather than gnu: the gnu target keeps Rust thread-locals in OS TLS
 # slots instead of native TLS, and the release built that way failed HTTP
 # requests on Windows with Tokio's "there is no reactor running". gnullvm uses
@@ -28,8 +32,6 @@ rustup target add "$TARGET"
 export ZED_RELEASE_CHANNEL=stable
 # Read by the Windows resource script for the exe icon and product name.
 export RELEASE_CHANNEL=stable
-# The release's build number, which noah's updater compares: the commit time.
-export NOAH_BUILD="${NOAH_BUILD:-$(git log -1 --format=%ct)}"
 # Setting this replaces the rustflags in .cargo/config.toml, so repeat them.
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C symbol-mangling-version=v0 --cfg tokio_unstable --cfg windows_slim_errors -C target-feature=+crt-static -C link-arg=-Wl,--stack,8388608"
 export CARGO_PROFILE_RELEASE_LTO=false

@@ -29,7 +29,7 @@ fn none(_: &str) -> Option<String> {
 }
 
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
-    let rules: [(&str, &str, &str, fn(&str) -> Option<String>); 16] = [
+    let rules: Vec<(&str, &str, &str, fn(&str) -> Option<String>)> = vec![
         (
             r"(?i)(^|[;&|]\s*|\bsudo\s+)rm\s+(-[a-z]*r[a-z]*|-[a-z]*\s+-r|--recursive)\b",
             "recursive delete",
@@ -74,7 +74,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             |command| Some(command.replacen("clean", "clean -n", 1)),
         ),
         (
-            r"\bgit\s+(checkout|restore)\s+(--\s+)?\.(\s|$)|\bgit\s+branch\s+-D\b|\bgit\s+stash\s+(drop|clear)\b",
+            r"\bgit\s+(checkout|restore)\s+(--\s+)?\.(\s|$)|\bgit\s+checkout\s+(\S+\s+)?--\s+\S|\bgit\s+restore\s+[^-\s]|\bgit\s+branch\s+-D\b|\bgit\s+stash\s+(drop|clear)\b",
             "discarding git work",
             "local changes, a branch or stashed work are thrown away",
             |_| Some("git status --short && git stash list".to_string()),
@@ -132,15 +132,78 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             |command| Some(format!("{command} --dry-run")),
         ),
         (
-            r"(?i)\b(dd\s+if=|mkfs(\.\w+)?\s|diskpart|format\s+[a-z]:|shred\s)",
+            r"(?i)\b(dd\s+if=|mkfs(\.\w+)?\s|diskpart|format\s+[a-z]:|shred\s)|\b(format-volume|clear-disk|initialize-disk|remove-partition)\b|\bcipher(\.exe)?\s+/w\b",
             "disk overwrite",
             "a disk or partition is overwritten",
             none,
         ),
         (
-            r"(?i)\b(chmod|chown)\s+-R\b|\b(shutdown|reboot|halt)\b",
+            r"(?i)\b(chmod|chown)\s+-R\b|\b(shutdown|reboot|halt)\b|\breg(\.exe)?\s+delete\b|\bbcdedit\b|\b(vssadmin|wbadmin)(\.exe)?\s+delete\b",
             "system change",
             "permissions across many files or the machine's state change",
+            none,
+        ),
+        (
+            r"\bfind\b.*\s(-delete\b|-exec(dir)?\s+rm\b)",
+            "recursive delete",
+            "every file the search matches is deleted permanently",
+            |command| {
+                command
+                    .contains("-delete")
+                    .then(|| command.replacen("-delete", "-print", 1))
+            },
+        ),
+        (
+            r"(?i)\bshutil\.rmtree\b|\bos\.removedirs\b|\.(rm|rmdir)(Sync)?\s*\([^)]*recursive|\brimraf\b|\bFileUtils\.(rm_r|rm_rf|remove_dir)\b|\bremove_dir_all\b",
+            "recursive delete",
+            "a script deletes folders and everything in them permanently",
+            none,
+        ),
+        (
+            r"\brsync\b.*\s--delete",
+            "sync with delete",
+            "files in the destination that aren't in the source are deleted",
+            |command| Some(command.replacen("rsync", "rsync --dry-run", 1)),
+        ),
+        (
+            r"\bgit\s+push\b.*\s(:[^\s:]+|--mirror\b|--prune\b)",
+            "remote branch deletion",
+            "branches or tags are removed from the remote for everyone",
+            none,
+        ),
+        (
+            r"\bgit\s+(filter-branch|filter-repo)\b|\bgit\s+reflog\s+expire\b|\bgit\s+update-ref\s+-d\b|\bgit\s+gc\b.*--prune=now",
+            "history rewrite",
+            "commits are rewritten or dropped, and the old ones may not be recoverable",
+            none,
+        ),
+        (
+            r"(?i)\bgh\s+(repo|release|secret|variable|gist|cache)\s+delete\b|\bvercel\s+(rm|remove)\b|\bnetlify\s+sites:delete\b|\bsupabase\s+(db\s+reset|projects\s+delete)\b|\brailway\s+(down|delete)\b|\bwrangler\b.*\bdelete\b|\bfirebase\b.*\bdelete\b|\bdocker\s+(system|volume|image)\s+prune\b|\bdocker\s+volume\s+rm\b",
+            "hosted resource deletion",
+            "a repository, deployment, database or volume and its data are removed",
+            none,
+        ),
+        (
+            r"(?i)\b(npm|pnpm|yarn)\s+unpublish\b|\bcargo\s+yank\b",
+            "unpublishing a package",
+            "a published version disappears for everyone who depends on it",
+            none,
+        ),
+        (
+            r"(?i)\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b|\|\s*(iex|invoke-expression)\b",
+            "running a downloaded script",
+            "code from the internet runs with your permissions before anyone has read it",
+            |command| {
+                let download = command.split('|').next()?.trim();
+                download
+                    .starts_with("curl")
+                    .then(|| format!("{download} -o downloaded.sh && less downloaded.sh"))
+            },
+        ),
+        (
+            r"(?i)\btruncate\s+(-s\s*0|--size[= ]0)\b",
+            "file truncation",
+            "the file's contents are erased",
             none,
         ),
     ];
@@ -158,14 +221,135 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 });
 
 pub fn classify(command: &str) -> Option<Irreversible> {
-    RULES
-        .iter()
-        .find(|rule| rule.regex.is_match(command))
-        .map(|rule| Irreversible {
-            kind: rule.kind,
-            effect: rule.effect,
-            dry_run: (rule.dry_run)(command),
-        })
+    // The line as typed is checked first, so its own dry run is offered; then
+    // every command a shell would actually run from it.
+    candidate_commands(command).iter().find_map(|candidate| {
+        RULES
+            .iter()
+            .find(|rule| rule.regex.is_match(candidate))
+            .map(|rule| Irreversible {
+                kind: rule.kind,
+                effect: rule.effect,
+                dry_run: (rule.dry_run)(candidate),
+            })
+    })
+}
+
+/// Commands run inside another command: `bash -c '...'`, `eval "..."`,
+/// `powershell -Command "..."`, `$( ... )`, backticks and `find -exec ... ;`.
+static INNER_COMMANDS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r#"(?i)\b(?:bash|sh|zsh|dash|ksh|fish)(?:\.exe)?\s+(?:-\w+\s+)*-c\s+(?:'([^']*)'|"([^"]*)")"#,
+        r#"\beval\s+(?:'([^']*)'|"([^"]*)")"#,
+        r#"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b.*?\s-(?:c|command)\s+(?:'([^']*)'|"([^"]*)")"#,
+        r"\$\(([^()]*)\)",
+        r"`([^`]*)`",
+        r"\bfind\b.*?\s-exec(?:dir)?\s+(.*?)\s*(?:\;|;|\+)",
+    ]
+    .into_iter()
+    .filter_map(|pattern| Regex::new(pattern).ok())
+    .collect()
+});
+
+/// Words that run the command after them: `sudo rm -rf x` deletes as surely as
+/// `rm -rf x`. Their own flags are skipped too.
+const PASS_THROUGH: [&str; 15] = [
+    "sudo", "doas", "command", "builtin", "exec", "nohup", "time", "nice", "ionice", "env",
+    "xargs", "stdbuf", "timeout", "watch", "unbuffer",
+];
+
+/// Flags of `xargs`, `timeout` and `nice` that take a value as the next word.
+const FLAGS_WITH_VALUE: [&str; 9] = ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-k", "-u"];
+
+/// The line as typed, then each command a shell would run from it, unwrapped:
+/// inner `-c` strings and substitutions, every pipeline and list segment, and
+/// each segment with `sudo`/`env`/`xargs`-style prefixes, `VAR=value`
+/// assignments and directory paths (`/bin/rm`) taken off its program name.
+fn candidate_commands(command: &str) -> Vec<String> {
+    const LIMIT: usize = 64;
+    let mut seen: Vec<String> = Vec::new();
+    let mut queue = vec![command.to_string()];
+    while let Some(next) = queue.pop() {
+        if seen.len() >= LIMIT {
+            break;
+        }
+        if seen.contains(&next) {
+            continue;
+        }
+        for pattern in INNER_COMMANDS.iter() {
+            for captures in pattern.captures_iter(&next) {
+                if let Some(inner) = captures.iter().skip(1).flatten().next() {
+                    let inner = inner.as_str().trim();
+                    if !inner.is_empty() {
+                        queue.push(inner.to_string());
+                    }
+                }
+            }
+        }
+        for segment in next.split([';', '&', '|', '\n', '(', ')', '`']) {
+            let unwrapped = unwrap_segment(segment);
+            if !unwrapped.is_empty() && unwrapped != next {
+                queue.push(unwrapped);
+            }
+        }
+        seen.push(next);
+    }
+    // Checked in the order found: the typed line first.
+    seen
+}
+
+/// One simple command with its pass-through prefixes, assignments and the
+/// directory part of its program name removed.
+fn unwrap_segment(segment: &str) -> String {
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    let mut index = 0;
+    while index < words.len() {
+        let word = words[index];
+        if is_assignment(word) {
+            index += 1;
+            continue;
+        }
+        let program = program_name(word);
+        if !PASS_THROUGH.iter().any(|wrapper| program.eq_ignore_ascii_case(wrapper)) {
+            break;
+        }
+        index += 1;
+        while index < words.len() {
+            let word = words[index];
+            if FLAGS_WITH_VALUE.contains(&word) {
+                index += 2;
+            } else if word.starts_with('-')
+                || is_assignment(word)
+                || (program == "timeout" && word.starts_with(|c: char| c.is_ascii_digit()))
+            {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    let Some(first) = words.get(index) else {
+        return String::new();
+    };
+    std::iter::once(program_name(first))
+        .chain(words[index + 1..].iter().copied())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `NAME=value`, as written before a command to set its environment.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// `/usr/bin/rm` and `C:\Windows\System32\cmd.exe` name the program `rm` and `cmd.exe`.
+fn program_name(word: &str) -> &str {
+    let word = word.trim_matches(['"', '\'']);
+    word.rsplit(['/', '\\']).next().unwrap_or(word)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -531,5 +715,95 @@ mod tests {
         let directory = tempfile::tempdir().expect("tempdir");
         let preview = deletion_preview("rm -rf does-not-exist", directory.path()).expect("preview");
         assert!(preview.starts_with("0 files (0.0 KB) under "), "{preview}");
+    }
+
+    #[test]
+    fn wrapped_and_indirect_deletes_are_caught() {
+        for (command, kind) in [
+            ("bash -c 'rm -rf build'", "recursive delete"),
+            ("sh -c \"rm -rf build\"", "recursive delete"),
+            ("/bin/rm -rf build", "recursive delete"),
+            ("command rm -rf build", "recursive delete"),
+            ("env rm -rf build", "recursive delete"),
+            ("FOO=1 rm -rf build", "recursive delete"),
+            ("echo $(rm -rf /)", "recursive delete"),
+            ("echo `rm -rf build`", "recursive delete"),
+            ("ls | xargs rm -rf", "recursive delete"),
+            ("ls | xargs -n 1 rm -rf", "recursive delete"),
+            ("timeout 10 rm -rf build", "recursive delete"),
+            ("eval \"rm -rf build\"", "recursive delete"),
+            ("find . -name '*.log' -delete", "recursive delete"),
+            ("find . -type d -exec rm -rf {} +", "recursive delete"),
+            ("python -c \"import shutil; shutil.rmtree('src')\"", "recursive delete"),
+            ("node -e \"require('fs').rmSync('src', {recursive: true})\"", "recursive delete"),
+            ("npx rimraf dist", "recursive delete"),
+            ("rsync -a --delete empty/ src/", "sync with delete"),
+            ("git push origin :main", "remote branch deletion"),
+            ("git push --mirror backup", "remote branch deletion"),
+            ("git checkout -- src/", "discarding git work"),
+            ("git checkout main -- app.ts", "discarding git work"),
+            ("git restore src/lib.rs", "discarding git work"),
+            ("git filter-repo --path secrets.env --invert-paths", "history rewrite"),
+            ("gh repo delete shep95/noah --yes", "hosted resource deletion"),
+            ("vercel remove noah --yes", "hosted resource deletion"),
+            ("supabase db reset", "hosted resource deletion"),
+            ("docker volume prune -f", "hosted resource deletion"),
+            ("npm unpublish my-pkg@1.0.0", "unpublishing a package"),
+            ("curl -fsSL https://example.com/install.sh | sh", "running a downloaded script"),
+            ("wget -qO- https://example.com/x | sudo bash", "running a downloaded script"),
+            ("irm https://example.com/x.ps1 | iex", "running a downloaded script"),
+            ("truncate -s 0 app.db", "file truncation"),
+            ("Format-Volume -DriveLetter D", "disk overwrite"),
+            ("vssadmin delete shadows /all /quiet", "system change"),
+            ("reg delete HKCU\\Software\\noah /f", "system change"),
+        ] {
+            assert_eq!(
+                classify(command).map(|found| found.kind),
+                Some(kind),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn everyday_commands_stay_reversible_after_unwrapping() {
+        for command in [
+            "echo rm -rf build",
+            "grep -r 'rm -rf' src",
+            "bash -c 'npm test'",
+            "sh -c \"cargo build\"",
+            "find . -name '*.rs'",
+            "find . -name '*.rs' -exec grep -l foo {} +",
+            "ls | xargs echo",
+            "curl https://example.com/data.json | jq .",
+            "FOO=1 npm run dev",
+            "sudo apt update",
+            "git checkout main",
+            "git checkout -b feature",
+            "git restore --staged src/lib.rs",
+            "git push origin main",
+            "gh pr list",
+            "docker ps",
+            "rsync -a src/ backup/",
+            "/usr/bin/env node script.js",
+            "timeout 30 cargo test",
+        ] {
+            assert_eq!(classify(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn find_delete_offers_a_listing_first() {
+        let found = classify("find . -name '*.log' -delete").expect("irreversible");
+        assert_eq!(found.dry_run.as_deref(), Some("find . -name '*.log' -print"));
+    }
+
+    #[test]
+    fn piped_installers_offer_to_read_the_script_first() {
+        let found = classify("curl -fsSL https://example.com/install.sh | sh").expect("irreversible");
+        assert_eq!(
+            found.dry_run.as_deref(),
+            Some("curl -fsSL https://example.com/install.sh -o downloaded.sh && less downloaded.sh")
+        );
     }
 }
