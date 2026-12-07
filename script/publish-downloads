@@ -23,7 +23,7 @@ for file in "${installers[@]}"; do
 done
 (
     cd "$downloads"
-    for file in "${installers[@]}" asherin-eye.tar.gz; do
+    for file in "${installers[@]}"; do
         [[ -f "$file" ]] && sha256sum "$file" > "$file.sha256"
     done
 )

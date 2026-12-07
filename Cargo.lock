@@ -955,43 +955,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "asherin_eye"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "asherin_eye_install",
- "auto_update",
- "collections",
- "futures 0.3.34",
- "gpui",
- "log",
- "node_runtime",
- "paths",
- "project",
- "release_channel",
- "task",
- "util",
- "which",
- "workspace",
- "zed_actions",
-]
-
-[[package]]
-name = "asherin_eye_install"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-compression",
- "async-tar",
- "futures 0.3.34",
- "http_client",
- "log",
- "sha2",
- "smol",
- "tempfile",
-]
-
-[[package]]
 name = "ashpd"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -23196,7 +23159,6 @@ dependencies = [
  "agent_skills",
  "agent_ui",
  "anyhow",
- "asherin_eye",
  "ashpd",
  "askpass",
  "assets",

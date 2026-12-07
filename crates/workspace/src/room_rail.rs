@@ -607,7 +607,6 @@ impl Workspace {
         let board_here = is_this_room(paths::board_directory());
         let ledger_here = is_this_room(paths::ledger_directory());
         let reading_here = is_this_room(paths::reading_directory());
-        let eye_here = is_this_room(paths::home_dir().join("noah-lab").join("asherin.eye"));
         let colors = cx.theme().colors();
         let status = cx.theme().status();
 
@@ -821,20 +820,6 @@ impl Workspace {
                         })
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(zed_actions::OpenReadingRoom), cx)
-                        }),
-                ),
-            ))
-            .when(!focus, |this| this.child(
-                h_flex().w_full().justify_center().child(
-                    IconButton::new("asherin-eye", IconName::Eye)
-                        .icon_size(IconSize::Small)
-                        .icon_color(if eye_here { Color::Default } else { Color::Muted })
-                        .toggle_state(eye_here)
-                        .tooltip(|_window, cx| {
-                            Tooltip::for_action("asherin.eye", &zed_actions::OpenAsherinEye, cx)
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(zed_actions::OpenAsherinEye), cx)
                         }),
                 ),
             ))
