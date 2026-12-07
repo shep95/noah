@@ -1523,14 +1523,18 @@ impl DevicePanel {
             .rounded_md()
             .border_1()
             .border_color(border)
-            .child(Label::new(headline).color(color))
-            .child(
-                Label::new(format!(
-                    "{good} passed · {warning} warnings · {bad} problems"
-                ))
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-            )
+            .child(Label::new(headline).size(LabelSize::Large).color(color))
+            .when(self.checks.is_some(), |this| {
+                let total = good + warning + bad;
+                this.child(
+                    Label::new(format!(
+                        "{good} of {total} checks pass · {warning} {} · {bad} {}",
+                        plural(warning, "warning", "warnings"),
+                        plural(bad, "problem", "problems"),
+                    ))
+                    .color(Color::Muted),
+                )
+            })
     }
 
     fn render_health(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1634,11 +1638,28 @@ impl DevicePanel {
             in_category.sort_by_key(|check| check.status);
             section = section.child(
                 Label::new(category_name(category))
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted),
             );
-            for check in in_category {
+            // What needs attention is listed in full; what passed is folded
+            // into one line, so a problem is never lost among passes.
+            let (passed, attention): (Vec<&Check>, Vec<&Check>) = in_category
+                .into_iter()
+                .partition(|check| check.status == Status::Good);
+            for check in attention {
                 section = section.child(render_check(check));
+            }
+            if !passed.is_empty() {
+                let names = passed
+                    .iter()
+                    .map(|check| check.title.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                section = section.child(render_finding(
+                    Status::Good,
+                    &format!("{} passed", passed.len()),
+                    &names,
+                ));
             }
         }
         section
@@ -2055,14 +2076,14 @@ fn render_check(check: &Check) -> impl IntoElement {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(Label::new(check.title.clone()).size(LabelSize::Small))
+                .child(Label::new(check.title.clone()))
                 .when(!check.detail.is_empty(), |this| {
                     this.child(muted(check.detail.clone()))
                 })
                 .when_some(check.recommendation.clone(), |this, recommendation| {
                     this.child(
                         Label::new(recommendation)
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Accent),
                     )
                 }),
@@ -2189,7 +2210,7 @@ fn section(title: &'static str) -> gpui::Div {
 }
 
 fn muted(text: impl Into<SharedString>) -> Label {
-    Label::new(text).size(LabelSize::XSmall).color(Color::Muted)
+    Label::new(text).size(LabelSize::Small).color(Color::Muted)
 }
 
 fn meter(

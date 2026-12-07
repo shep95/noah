@@ -173,7 +173,7 @@ impl Settings for WorkspaceSettings {
                 ),
             },
             wallpaper: workspace.wallpaper.clone(),
-            wallpaper_opacity: workspace.wallpaper_opacity.unwrap_or(0.5),
+            wallpaper_opacity: workspace.wallpaper_opacity.unwrap_or(0.25),
             wallpaper_adapts_theme: workspace.wallpaper_adapts_theme.unwrap_or(true),
             quiet: workspace.quiet.unwrap_or_default(),
         }
