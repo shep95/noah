@@ -9150,6 +9150,19 @@ impl Workspace {
                 this.track_focus(&self.region_focus_handles.editor)
             })
             .size_full()
+            // The center reads as one rounded panel set inside the window. GPUI
+            // clips children to rectangles, so the panel paints its own
+            // background and insets its content past the curve of the corners.
+            .p(px(6.))
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(cx.theme().colors().border)
+                    .bg(cx.theme().colors().panel_background)
+                    .p(px(3.))
+                    .overflow_hidden()
             .map(|this| match self.room_center_override(cx) {
                 // The panel is tracked and keyed the way its dock would, so
                 // focus and the "Dock" bindings behave as if it were docked.
@@ -9172,7 +9185,8 @@ impl Workspace {
                     window,
                     cx,
                 )),
-            })
+            }),
+            )
     }
 
     /// The folder of one of noah's own rooms this workspace shows
