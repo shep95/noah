@@ -4,14 +4,14 @@
 
 
 :root {
-  /* misty-hills palette — near-black greens, fog whites, cool muted tones */
-  --color-bg-base: #070b09;
-  --color-bg-surface: #0d1210;
-  --color-bg-elevated: #141a16;
-  --color-text-primary: #d6e0d2;
-  --color-text-secondary: #8ba07f;
-  --color-accent: #6f9d78;
-  --color-border: #1b271f;
+  /* golden-brown palette: near-black browns, warm parchment, one gold light */
+  --color-bg-base: #0b0805;
+  --color-bg-surface: #140e08;
+  --color-bg-elevated: #1d150c;
+  --color-text-primary: #ece2d2;
+  --color-text-secondary: #c2ae92;
+  --color-accent: #c8955a;
+  --color-border: #33261a;
 
   --bg-base: var(--color-bg-base);
   --bg-surface: var(--color-bg-surface);
@@ -21,7 +21,7 @@
   --border-subtle: color-mix(in srgb, var(--color-bg-base) 60%, var(--color-border) 40%);
   --text-primary: var(--color-text-primary);
   --text-secondary: var(--color-text-secondary);
-  --text-muted: #7a8c75;
+  --text-muted: #a38c6f;
   --accent: var(--color-accent);
   --accent-hover: color-mix(in srgb, var(--color-accent) 78%, white 22%);
   --accent-glow: color-mix(in srgb, var(--color-accent) 22%, transparent);

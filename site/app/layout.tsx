@@ -3,7 +3,7 @@ import { headers } from 'next/headers'
 import './globals.css'
 import { lookFontVariables } from './fonts'
 import JsonLd from '@/components/JsonLd'
-import { DESCRIPTION, LINKS, LONG_DESCRIPTION, SITE_URL, THEMED_LOOKS, WALLPAPER_STORAGE_KEY } from '@/lib/site'
+import { DESCRIPTION, LINKS, LONG_DESCRIPTION, SITE_URL } from '@/lib/site'
 import { HOME_TITLE, OG_IMAGE, ORGANIZATION_NAME, SITE_NAME, TWITTER_HANDLE, siteGraph } from '@/lib/seo'
 import { LANGUAGE_CODES, LANGUAGE_STORAGE_KEY, RIGHT_TO_LEFT } from '@/lib/i18n'
 import { currentLanguage } from '@/lib/language'
@@ -79,15 +79,9 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  themeColor: '#070909',
+  themeColor: '#0b0805',
   colorScheme: 'dark',
 }
-
-// Runs before the first paint so a visitor who chose a look never sees the
-// default one flash first. The picker keeps the attribute in step afterwards.
-// It also preloads only the chosen look's wallpaper: a fixed preload of the
-// default one goes unused under every other look, and the browser warns.
-const LOOK_SCRIPT = `var l=null;try{l=localStorage.getItem(${JSON.stringify(WALLPAPER_STORAGE_KEY)})}catch(e){}if(!l)l='fog';if(${JSON.stringify(THEMED_LOOKS)}.indexOf(l)>-1){if(l!=='fog')document.documentElement.setAttribute('data-look',l);var p=document.createElement('link');p.rel='preload';p.as='image';p.href=l==='fog'?'/wallpaper.jpg':'/wallpapers/'+l+'.jpg';p.setAttribute('fetchpriority','high');document.head.appendChild(p)}`
 
 // A visitor on an English url who has chosen another language, or whose
 // browser speaks one the site speaks, is taken to that language before the
@@ -99,7 +93,6 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const nonce = (await headers()).get('x-nonce') ?? undefined
   const language = await currentLanguage()
   return (
-    // The look script sets data-look on this element before React hydrates.
     <html
       lang={language}
       dir={RIGHT_TO_LEFT.includes(language) ? 'rtl' : 'ltr'}
@@ -108,7 +101,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     >
       <head>
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: LANGUAGE_SCRIPT }} />
-        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: LOOK_SCRIPT }} />
+        <link rel="preload" as="image" href="/wallpaper.jpg" fetchPriority="high" />
         <JsonLd data={siteGraph()} />
       </head>
       <body>{children}</body>

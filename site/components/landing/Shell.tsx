@@ -1,11 +1,8 @@
-import fs from 'node:fs'
-import path from 'node:path'
 import Link from 'next/link'
 import Effects from './Effects'
 import ConsoleNotice from '@/components/ConsoleNotice'
 import Analytics from '@/components/Analytics'
 import LanguageMenu from './LanguageMenu'
-import WallpaperPicker, { type Wallpaper } from './WallpaperPicker'
 import { LINKS } from '@/lib/site'
 import { dictionary, localized } from '@/lib/i18n'
 import { currentLanguage } from '@/lib/language'
@@ -13,22 +10,6 @@ import '@/app/landing.css'
 
 // Every page sits in the same room: the fixed wallpaper, the fog, a quiet nav
 // and the footer. Pages only supply what is between them.
-/** The fog-and-cabin default, then every image in public/wallpapers. */
-function wallpapers(): Wallpaper[] {
-  const directory = path.join(process.cwd(), 'public', 'wallpapers')
-  let files: string[] = []
-  try {
-    files = fs.readdirSync(directory)
-  } catch {
-    files = []
-  }
-  const extra = files
-    .filter((file) => /\.(jpe?g|png|webp)$/i.test(file))
-    .sort()
-    .map((file) => ({ name: file.replace(/\.[^.]+$/, ''), src: `/wallpapers/${file}` }))
-  return [{ name: 'fog', src: '/wallpaper.jpg' }, ...extra]
-}
-
 export default async function Shell({ children }: { children: React.ReactNode }) {
   const language = await currentLanguage()
   const t = dictionary(language)
@@ -82,7 +63,6 @@ export default async function Shell({ children }: { children: React.ReactNode })
           </ul>
         </footer>
       </div>
-      <WallpaperPicker wallpapers={wallpapers()} />
     </div>
   )
 }

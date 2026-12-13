@@ -8,58 +8,59 @@
    can be used as rgba(var(--l-…), alpha). */
 
 .landing {
-  --l-bg: #070909;
+  --l-bg: #0b0805;
   /* the deepest tint: fog, sunken panels, ink on the accent */
-  --l-shade: 5, 8, 6;
-  --l-surface-rgb: 8, 11, 9;
-  --l-surface2-rgb: 10, 14, 11;
+  --l-shade: 8, 5, 3;
+  --l-surface-rgb: 16, 11, 7;
+  --l-surface2-rgb: 20, 14, 9;
   /* rows and installer cards, and their hover */
-  --l-raise: 10, 16, 12;
-  --l-raise-hover: 15, 22, 16;
-  --l-surface: rgba(var(--l-surface-rgb), 0.86);
-  --l-surface2: rgba(var(--l-surface2-rgb), 0.78);
-  /* hairlines */
-  --l-line: 180, 210, 190;
-  --l-border: rgba(var(--l-line), 0.08);
-  --l-border-mid: rgba(var(--l-line), 0.13);
-  --l-mist: 190, 215, 200;
-  --l-fog: 5, 8, 6;
+  --l-raise: 24, 17, 10;
+  --l-raise-hover: 34, 24, 14;
+  --l-surface: rgba(var(--l-surface-rgb), 0.84);
+  --l-surface2: rgba(var(--l-surface2-rgb), 0.76);
+  /* hairlines: warm, barely there */
+  --l-line: 214, 170, 110;
+  --l-border: rgba(var(--l-line), 0.1);
+  --l-border-mid: rgba(var(--l-line), 0.18);
+  --l-mist: 200, 160, 110;
+  --l-fog: 9, 6, 3;
 
-  --l-fg: #d8ddd6;
-  --l-fg-sub: #b9beb7;
-  --l-fg-soft: #a3a8a1;
-  --l-fg-muted: #9aa298;
-  --l-fg-faint: #8f958d;
-  --l-fg-dim: #7d877e;
+  --l-fg: #ece2d2;
+  --l-fg-sub: #d6c7b0;
+  --l-fg-soft: #c2ae92;
+  --l-fg-muted: #b39c7e;
+  --l-fg-faint: #a38c6f;
+  --l-fg-dim: #94806a;
 
-  /* the one warm light: the download button and verified accents */
-  --l-accent: #5f8a58;
-  --l-accent-rgb: 95, 138, 88;
-  --l-on-accent: #f1f4ef;
-  --l-accent-bright: #72a868;
-  --l-glow: 114, 168, 104;
-  --l-accent-soft: #a9cf9f;
-  --l-badge: 30, 46, 28;
+  /* the one warm light: gold, used sparingly so it reads as power */
+  --l-accent: #b8863b;
+  --l-accent-rgb: 184, 134, 59;
+  --l-on-accent: #120c06;
+  --l-accent-bright: #d9a441;
+  --l-glow: 217, 164, 65;
+  --l-accent-soft: #e6c48a;
+  --l-badge: 52, 36, 18;
 
-  --l-code-kw: #557a52;
-  --l-code-bg: rgba(255, 255, 255, 0.04);
-  --l-dot-1: #3a2828;
-  --l-dot-2: #383520;
-  --l-dot-3: #1e2e1e;
-  --l-footer-ink: rgba(200, 220, 200, 0.14);
-  --l-footer-hover: rgba(200, 220, 200, 0.4);
-  --l-title-shadow: 0 2px 24px rgba(0, 0, 0, 0.35);
-  --l-button-shadow: 0 0 40px rgba(0, 0, 0, 0.25);
+  --l-code-kw: #c8955a;
+  --l-code-bg: rgba(214, 170, 110, 0.06);
+  --l-dot-1: #3a2416;
+  --l-dot-2: #4a3418;
+  --l-dot-3: #2a2012;
+  --l-footer-ink: rgba(230, 196, 138, 0.22);
+  --l-footer-hover: rgba(230, 196, 138, 0.6);
+  --l-title-shadow: 0 2px 40px rgba(0, 0, 0, 0.6);
+  --l-button-shadow: 0 0 48px rgba(217, 164, 65, 0.18);
 
   --l-wall-image: url('/wallpaper.jpg');
-  --l-wall-filter: none;
+  /* dim and warm: the photo sits back, half in shadow */
+  --l-wall-filter: sepia(0.45) saturate(0.7) brightness(0.62) contrast(1.05);
   --l-wall-position: center center;
   --l-overlay: linear-gradient(
     to bottom,
-    rgba(var(--l-fog), 0.72) 0%,
-    rgba(var(--l-fog), 0.55) 30%,
-    rgba(var(--l-fog), 0.65) 70%,
-    rgba(var(--l-fog), 0.88) 100%
+    rgba(var(--l-fog), 0.78) 0%,
+    rgba(var(--l-fog), 0.6) 32%,
+    rgba(var(--l-fog), 0.72) 68%,
+    rgba(var(--l-fog), 0.94) 100%
   );
 
   --l-display: Georgia, 'Times New Roman', serif;
@@ -1914,7 +1915,7 @@ html.l-js .landing .l-stats > .l-stat { opacity: 0; }
 .landing .l-footer-logo { font-size: 13px; }
 /* The fixed header no longer lets the page show through its words. */
 .landing .l-nav {
-  background: linear-gradient(rgba(7, 9, 9, 0.86), rgba(7, 9, 9, 0.6) 70%, rgba(7, 9, 9, 0));
+  background: linear-gradient(rgba(var(--l-fog), 0.8), rgba(var(--l-fog), 0.45) 70%, rgba(var(--l-fog), 0));
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
@@ -1924,4 +1925,37 @@ html.l-js .landing .l-stats > .l-stat { opacity: 0; }
   .landing .l-nav-links { flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; }
   .landing .l-nav-links li:nth-child(1),
   .landing .l-nav-links li:nth-child(2) { display: list-item; }
+}
+
+/* The page itself is the deepest brown, so nothing grey shows where the
+   drifting wallpaper doesn't reach. */
+html:has(.landing), body:has(.landing), .landing { background: var(--l-bg, #0b0805); }
+
+/* Mysterious, powerful, silent: the name carries a faint gold sheen, one
+   hairline of gold sits under it, the nav stays low until it is wanted,
+   and the mist moves slowly enough to feel like breathing. */
+.landing .l-hero-title {
+  background: linear-gradient(180deg, #f4ead8 0%, #e3cfa8 58%, #b98a45 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  letter-spacing: 0.01em;
+  filter: drop-shadow(0 4px 40px rgba(0, 0, 0, 0.55));
+}
+.landing .l-hero-title::after {
+  content: '';
+  display: block;
+  width: 64px;
+  height: 1px;
+  margin: 22px auto 0;
+  background: linear-gradient(90deg, transparent, rgba(217, 164, 65, 0.75), transparent);
+}
+.landing .l-nav-links a { color: var(--l-fg-dim); transition: color 0.4s ease; }
+.landing .l-nav-links a:hover, .landing .l-nav-links a:focus-visible { color: var(--l-fg); }
+.landing .l-nav-logo { color: var(--l-accent-soft); letter-spacing: 0.32em; }
+.landing .l-mist, .landing .l-mist-2 { animation-duration: 160s !important; opacity: 0.55; }
+.landing .l-btn-primary { box-shadow: var(--l-button-shadow); letter-spacing: 0.04em; }
+.landing .l-btn-primary:hover { box-shadow: 0 0 64px rgba(217, 164, 65, 0.3); }
+@media (prefers-reduced-motion: reduce) {
+  .landing .l-mist, .landing .l-mist-2 { animation: none !important; }
 }
