@@ -1748,7 +1748,7 @@ impl AgentPanel {
 
     /// Starts a new shepherd thread whose composer holds `content`, and
     /// returns its view so the caller can wait for its session.
-    pub(crate) fn new_thread_with_content(
+    pub fn new_thread_with_content(
         &mut self,
         content: AgentInitialContent,
         window: &mut Window,

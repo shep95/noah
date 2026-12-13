@@ -76,7 +76,6 @@ use settings::{
     SettingsFile, SettingsStore, VIM_KEYMAP_PATH, initial_local_debug_tasks_content,
     initial_project_settings_content, initial_tasks_content, update_settings_file,
 };
-use sidebar::Sidebar;
 #[cfg(debug_assertions)]
 use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 
@@ -537,9 +536,9 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
 
         cx.defer(move |cx| {
             window_handle
-                .update(cx, |_, window, cx| {
+                .update(cx, |_, _window, cx| {
                     let sidebar =
-                        cx.new(|cx| Sidebar::new(multi_workspace_handle.clone(), window, cx));
+                        cx.new(|cx| sidebar::noah_home::NoahHome::new(multi_workspace_handle.downgrade(), cx));
                     multi_workspace_handle.update(cx, |multi_workspace, cx| {
                         multi_workspace.register_sidebar(sidebar, cx);
                     });
@@ -897,6 +896,38 @@ async fn initialize_agent_panel(
         .await?;
 
     workspace_handle.update_in(&mut cx, |workspace, window, cx| {
+        // A window with nothing open starts on the home screen: shepherd's
+        // conversation in the middle, now that its panel exists.
+        let nothing_open = workspace
+            .panes()
+            .iter()
+            .all(|pane| pane.read(cx).items_len() == 0);
+        if nothing_open && workspace.panel::<agent_ui::AgentPanel>(cx).is_some() {
+            workspace.enter_room(workspace::Room::Shepherd, window, cx);
+        }
+        // A restored session can close the docks after this runs, which would
+        // leave an empty frame; check again once restoring has settled.
+        cx.spawn_in(window, async move |workspace, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    let nothing_open = workspace
+                        .panes()
+                        .iter()
+                        .all(|pane| pane.read(cx).items_len() == 0);
+                    let any_dock_open = workspace
+                        .all_docks()
+                        .iter()
+                        .any(|dock| dock.read(cx).is_open());
+                    if nothing_open && !any_dock_open {
+                        workspace.enter_room(workspace::Room::Shepherd, window, cx);
+                    }
+                })
+                .ok();
+        })
+        .detach();
         cx.observe_global_in::<SettingsStore>(window, move |workspace, window, cx| {
             ensure_agent_panel_for_workspace(workspace, None, window, cx).detach_and_log_err(cx);
         })

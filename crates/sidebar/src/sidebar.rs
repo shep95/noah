@@ -1,3 +1,4 @@
+pub mod noah_home;
 mod thread_switcher;
 
 use acp_thread::ThreadStatus;

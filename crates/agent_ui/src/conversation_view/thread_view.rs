@@ -4476,7 +4476,9 @@ impl ThreadView {
 
         let max_content_width = AgentSettings::get_global(cx).max_content_width;
         let has_messages = self.list_state.item_count() > 0;
-        let fills_container = !has_messages || editor_expanded;
+        // The message box stays compact at the bottom, as on the home screen,
+        // and only grows when the person expands it.
+        let fills_container = editor_expanded;
 
         h_flex()
             .px_3()
@@ -4489,7 +4491,9 @@ impl ThreadView {
                     this.on_action(cx.listener(Self::expand_message_editor))
                         .when(editor_expanded, |this| this.h(vh(0.8, window)))
                 } else {
-                    this.flex_1().size_full()
+                    // Before the first message the box still sits at the
+                    // bottom of the conversation, as on the home screen.
+                    this.flex_1().size_full().items_end()
                 }
             })
             .child(
@@ -4517,6 +4521,7 @@ impl ThreadView {
                             .w_full()
                             .min_h_0()
                             .when(fills_container, |this| this.flex_1())
+                            .when(!fills_container, |this| this.min_h(px(44.)))
                             .pt_1()
                             .pr_2p5()
                             .child(self.message_editor.clone())
@@ -4567,6 +4572,29 @@ impl ThreadView {
                                     .flex_wrap()
                                     .gap_0p5()
                                     .child(self.render_add_context_button(cx))
+                                    .child({
+                                        let full_access =
+                                            AgentSettings::get_global(cx).auto_approve;
+                                        Button::new("composer-full-access", "full access")
+                                            .label_size(LabelSize::Small)
+                                            .color(if full_access {
+                                                Color::Warning
+                                            } else {
+                                                Color::Muted
+                                            })
+                                            .tooltip(Tooltip::text(if full_access {
+                                                "shepherd acts without asking; click to be asked again"
+                                            } else {
+                                                "let shepherd act without asking you first"
+                                            }))
+                                            .on_click(move |_, _, cx| {
+                                                let fs = <dyn fs::Fs>::global(cx);
+                                                settings::update_settings_file(fs, cx, move |settings, _| {
+                                                    settings.agent.get_or_insert_default().auto_approve =
+                                                        Some(!full_access);
+                                                });
+                                            })
+                                    })
                                     .child(self.render_follow_toggle(cx))
                                     .children(self.render_fast_mode_control(cx))
                                     .children(self.render_thinking_control(cx)),

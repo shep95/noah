@@ -10069,7 +10069,17 @@ impl Render for Workspace {
                             .w_full()
                             .items_start()
                             .overflow_hidden()
-                            .child(self.render_room_rail(window, cx))
+                            // The home sidebar carries the rail on the
+                            // window's edge while it is open.
+                            .when(
+                                !window
+                                    .root::<MultiWorkspace>()
+                                    .flatten()
+                                    .is_some_and(|multi_workspace| {
+                                        multi_workspace.read(cx).sidebar_open()
+                                    }),
+                                |this| this.child(self.render_room_rail(window, cx)),
+                            )
                             .child(
                         // The theme background is painted on the root, under the
                         // wallpaper; painting it here too would cover the wallpaper.
