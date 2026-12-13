@@ -4479,15 +4479,14 @@ impl ThreadView {
         let fills_container = !has_messages || editor_expanded;
 
         h_flex()
-            .py_2()
-            .bg(editor_bg_color)
+            .px_3()
+            .pt_1()
+            .pb_3()
             .justify_center()
             .on_action(cx.listener(Self::handle_message_editor_move_up))
             .map(|this| {
                 if has_messages {
                     this.on_action(cx.listener(Self::expand_message_editor))
-                        .border_t_1()
-                        .border_color(cx.theme().colors().border)
                         .when(editor_expanded, |this| this.h(vh(0.8, window)))
                 } else {
                     this.flex_1().size_full()
@@ -4499,7 +4498,15 @@ impl ThreadView {
                     .when(max_content_width.is_none(), |this| this.w_full())
                     .min_w_0()
                     .when(fills_container, |this| this.h_full())
-                    .px_2()
+                    // The message box floats as one rounded card, the way the
+                    // conversation does, rather than a strip across the panel.
+                    .px_3()
+                    .py_2()
+                    .rounded(px(18.))
+                    .border_1()
+                    .border_color(cx.theme().colors().border)
+                    .bg(editor_bg_color)
+                    .shadow_md()
                     .flex_shrink_1()
                     .flex_grow_0()
                     .justify_between()
