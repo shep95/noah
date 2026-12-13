@@ -222,6 +222,9 @@ actions!(
         /// Has shepherd rewrite the draft in the message box into a clearer
         /// prompt, left there for you to review.
         SharpenPrompt,
+        /// Gathers every error and warning in the project into one batch and
+        /// has shepherd fix them together, then run the project's checks.
+        FixAllProblems,
         /// Accepts the finished thread's handoff card.
         AcceptHandoff,
         /// Asks shepherd for revisions from the handoff card: the composer is

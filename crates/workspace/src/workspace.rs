@@ -9209,6 +9209,13 @@ impl Workspace {
         Some((dock.position(), dock.focus_handle(cx), panel.to_any()))
     }
 
+    /// No file or other item is open in any pane. Then shepherd's
+    /// conversation is the home screen and fills the center; the first file
+    /// opened takes the center back and the conversation returns beside it.
+    fn center_is_empty(&self, cx: &App) -> bool {
+        self.panes.iter().all(|pane| pane.read(cx).items_len() == 0)
+    }
+
     /// The panel that is the room the window is standing in, with its dock,
     /// when a room fills the window.
     fn room_panel(&self, cx: &App) -> Option<(Entity<Dock>, Arc<dyn PanelHandle>)> {
@@ -9232,7 +9239,8 @@ impl Workspace {
             let fills = matches!(
                 panel.persistent_name(),
                 "BrowserPanel" | "MissionControlPanel" | "DevicePanel"
-            ) || (conversation_room && panel.persistent_name() == "AgentPanel");
+            ) || (panel.persistent_name() == "AgentPanel"
+                && (conversation_room || self.center_is_empty(cx)));
             if fills {
                 return Some((dock.clone(), panel));
             }

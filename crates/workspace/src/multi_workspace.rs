@@ -377,7 +377,9 @@ impl MultiWorkspace {
             project_groups: Vec::new(),
             active_workspace_id,
             sidebar: None,
-            sidebar_open: false,
+            // The thread sidebar is part of the home screen, so a window
+            // starts with it open; a saved session still restores its state.
+            sidebar_open: true,
             sidebar_overlay: None,
             pending_removal_tasks: Vec::new(),
             _serialize_task: None,

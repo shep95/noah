@@ -601,6 +601,43 @@ pub fn init(cx: &mut App) {
                         );
                     });
                 })
+                .register_action(|workspace, _: &crate::FixAllProblems, window, cx| {
+                    let Some(panel) = workspace.panel::<AgentPanel>(cx) else {
+                        return;
+                    };
+                    let Some(prompt) = fix_all_problems_prompt(workspace.project(), cx) else {
+                        workspace.show_toast(
+                            workspace::Toast::new(
+                                workspace::notifications::NotificationId::unique::<
+                                    crate::FixAllProblems,
+                                >(),
+                                "no problems to fix: the project has no errors or warnings",
+                            )
+                            .autohide(),
+                            cx,
+                        );
+                        return;
+                    };
+                    workspace.focus_panel::<AgentPanel>(window, cx);
+                    panel.update(cx, |panel, cx| {
+                        panel.external_thread(
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(AgentInitialContent::ContentBlock {
+                                blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(
+                                    prompt,
+                                ))],
+                                auto_submit: true,
+                            }),
+                            true,
+                            AgentThreadSource::AgentPanel,
+                            window,
+                            cx,
+                        );
+                    });
+                })
                 .register_action(
                     |workspace, action: &ResolveConflictsWithAgent, window, cx| {
                         let Some(panel) = workspace.panel::<AgentPanel>(cx) else {
@@ -14400,3 +14437,45 @@ mod tests {
         });
     }
 }
+
+/// Every file with errors or warnings, worst first, as one request: the
+/// problems are fixed as a batch so a fix in one file is checked against the
+/// others, instead of chasing them one message at a time.
+fn fix_all_problems_prompt(project: &Entity<project::Project>, cx: &App) -> Option<String> {
+    let project = project.read(cx);
+    let mut files: Vec<(String, usize, usize)> = Vec::new();
+    for (project_path, _, summary) in project.diagnostic_summaries(false, cx) {
+        if summary.error_count == 0 && summary.warning_count == 0 {
+            continue;
+        }
+        let path = project
+            .absolute_path(&project_path, cx)
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| format!("{:?}", project_path.path));
+        match files.iter_mut().find(|(existing, _, _)| *existing == path) {
+            Some(entry) => {
+                entry.1 += summary.error_count;
+                entry.2 += summary.warning_count;
+            }
+            None => files.push((path, summary.error_count, summary.warning_count)),
+        }
+    }
+    if files.is_empty() {
+        return None;
+    }
+    files.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
+    let errors: usize = files.iter().map(|file| file.1).sum();
+    let warnings: usize = files.iter().map(|file| file.2).sum();
+    let mut prompt = format!(
+        "fix every problem in this project as one batch: {errors} errors and {warnings} warnings across {} files.\n\n",
+        files.len()
+    );
+    for (path, file_errors, file_warnings) in &files {
+        prompt.push_str(&format!("- {path}: {file_errors} errors, {file_warnings} warnings\n"));
+    }
+    prompt.push_str(
+        "\nread each file's problems with the diagnostics tool, find the shared root causes first, fix them together, then run the project's own check and repeat until it passes. say what you changed and what still fails, if anything.",
+    );
+    Some(prompt)
+}
+
