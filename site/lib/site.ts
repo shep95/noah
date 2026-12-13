@@ -33,7 +33,7 @@ export type Installer = {
 }
 
 /** The published release, matching `version` in public/downloads/latest.json. */
-export const RELEASE_VERSION = '2026.11.21'
+export const RELEASE_VERSION = '2026.12.13'
 
 // Every installer the release pipeline can produce; lib/installers.ts keeps
 // the pages to the ones published so far.
@@ -43,9 +43,9 @@ export const INSTALLERS: Installer[] = [
     label: 'Windows 10 and 11 (64-bit)',
     file: 'noah-windows-x86_64.exe',
     format: 'installer (.exe)',
-    size: '97 MB',
+    size: '76 MB',
     requirement: 'windows 10+',
-    sha256: '64802813ba75f919e91985f258f6668aa0c8765cfbcde044c34c5ad466ef2629',
+    sha256: 'edeaec33e48e5690e41dedfc8396024a60d67e11496037b9df86d6892db174a8',
   },
   {
     platform: 'linux',
