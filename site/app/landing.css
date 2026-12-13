@@ -750,11 +750,11 @@
   transform-origin: 50% 40%;
   animation: l-breathe 70s ease-in-out infinite alternate;
 }
-.landing .l-code-block > div,
-.landing .l-editor-body > div,
-.landing .l-stack > .l-row,
-.landing .l-stack > .l-search-query,
-.landing .l-stats > .l-stat { opacity: 0; }
+html.l-js .landing .l-code-block > div,
+html.l-js .landing .l-editor-body > div,
+html.l-js .landing .l-stack > .l-row,
+html.l-js .landing .l-stack > .l-search-query,
+html.l-js .landing .l-stats > .l-stat { opacity: 0; }
 .landing .l-visible .l-code-block > div,
 .landing .l-visible .l-editor-body > div,
 .landing .l-visible .l-stack > .l-row,
@@ -1873,3 +1873,55 @@
 .landing .l-mt-8 { margin-top: 8px; }
 .landing .l-mt-12 { margin-top: 12px; }
 .landing .l-mt-18 { margin-top: 18px; }
+
+/* ---- 2026-12 redesign ---------------------------------------------------- */
+/* The product screenshot under the hero. */
+.landing .l-hero-shot {
+  margin: 0 auto 96px;
+  padding: 0 48px;
+  max-width: 1180px;
+}
+.landing .l-hero-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+}
+/* Sections are visible without scripts or scrolling (a fast scroll, a link
+   preview or a crawler used to see a blank page); where the browser supports
+   scroll-driven animation they still rise in, from partly visible, never 0. */
+.landing .l-reveal { opacity: 1; transform: none; transition: none; }
+@supports (animation-timeline: view()) {
+  .landing .l-reveal {
+    animation: l-rise linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 45%;
+  }
+}
+@keyframes l-rise {
+  from { opacity: 0.35; transform: translateY(22px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .landing .l-reveal { animation: none; }
+}
+/* Readable body text and footer. */
+.landing .l-feat-body { font-size: 16px; line-height: 1.75; max-width: 400px; }
+.landing .l-footer-links a { font-size: 13px; }
+.landing .l-footer-tags { font-size: 12px; }
+.landing .l-footer-logo { font-size: 13px; }
+/* The fixed header no longer lets the page show through its words. */
+.landing .l-nav {
+  background: linear-gradient(rgba(7, 9, 9, 0.86), rgba(7, 9, 9, 0.6) 70%, rgba(7, 9, 9, 0));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+@media (max-width: 560px) {
+  .landing .l-hero-shot { padding: 0 16px; margin-bottom: 64px; }
+  /* Every link stays reachable on a phone: they wrap instead of disappearing. */
+  .landing .l-nav-links { flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; }
+  .landing .l-nav-links li:nth-child(1),
+  .landing .l-nav-links li:nth-child(2) { display: list-item; }
+}

@@ -607,7 +607,6 @@ impl Workspace {
         let board_here = is_this_room(paths::board_directory());
         let ledger_here = is_this_room(paths::ledger_directory());
         let reading_here = is_this_room(paths::reading_directory());
-        let eye_here = is_this_room(paths::home_dir().join("noah-lab").join("asherin.eye"));
         let colors = cx.theme().colors();
         let status = cx.theme().status();
 
@@ -682,6 +681,9 @@ impl Workspace {
                             })),
                     )
             }))
+            // Rooms, then shepherd's own apps, then your pinned sites: a line
+            // between the groups so twenty icons read as three short lists.
+            .child(rail_divider(colors.border_variant))
             .children(crate::rail_apps::apps(cx).into_iter().filter(|_| !focus).enumerate().map(|(index, app)| {
                 let initial: SharedString = app
                     .name
@@ -723,6 +725,7 @@ impl Workspace {
                         }),
                 )
             }))
+            .when(!focus, |this| this.child(rail_divider(colors.border_variant)))
             .when(!focus, |this| this.child(
                 h_flex().w_full().justify_center().child(
                     IconButton::new("asherin-chat", IconName::Chat)
@@ -824,20 +827,6 @@ impl Workspace {
                         }),
                 ),
             ))
-            .when(!focus, |this| this.child(
-                h_flex().w_full().justify_center().child(
-                    IconButton::new("asherin-eye", IconName::Eye)
-                        .icon_size(IconSize::Small)
-                        .icon_color(if eye_here { Color::Default } else { Color::Muted })
-                        .toggle_state(eye_here)
-                        .tooltip(|_window, cx| {
-                            Tooltip::for_action("asherin.eye", &zed_actions::OpenAsherinEye, cx)
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(zed_actions::OpenAsherinEye), cx)
-                        }),
-                ),
-            ))
             .child(div().flex_1())
             .child(
                 v_flex()
@@ -922,91 +911,31 @@ impl Workspace {
                             ),
                     ),
             )
-            .when(!focus, |this| this.child({
-                let recording = noah_capture::recording_elapsed(cx);
-                v_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .pb_2()
-                    .child(
-                        IconButton::new("screenshot", IconName::Image)
+            // Screenshot, recording and the camera live in the settings menu and
+            // on ctrl-shift-8/9; the rail shows recording only while it runs, so
+            // stopping stays one click.
+            .when_some(noah_capture::recording_elapsed(cx), |this, elapsed| {
+                this.child(
+                    div().pb_2().child(
+                        IconButton::new("screen-recording", IconName::Stop)
                             .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .tooltip(|_window, cx| {
-                                Tooltip::for_action(
-                                    "screenshot (saved and copied)",
-                                    &noah_capture::TakeScreenshot,
-                                    cx,
-                                )
-                            })
-                            .on_click(cx.listener(|workspace, _, window, cx| {
-                                workspace.take_screenshot(window, cx)
-                            })),
-                    )
-                    .child(
-                        IconButton::new(
-                            "screen-recording",
-                            if recording.is_some() {
-                                IconName::Stop
-                            } else {
-                                IconName::Circle
-                            },
-                        )
-                        .icon_size(IconSize::Small)
-                        .icon_color(if recording.is_some() {
-                            Color::Error
-                        } else {
-                            Color::Muted
-                        })
-                        .toggle_state(recording.is_some())
-                        .tooltip(move |_window, cx| {
-                            let label: SharedString = match recording {
-                                Some(elapsed) => format!(
+                            .icon_color(Color::Error)
+                            .toggle_state(true)
+                            .tooltip(move |_window, cx| {
+                                let label: SharedString = format!(
                                     "recording {}:{:02}: click to stop and save",
                                     elapsed.as_secs() / 60,
                                     elapsed.as_secs() % 60
                                 )
-                                .into(),
-                                None => "record the screen".into(),
-                            };
-                            Tooltip::for_action(label, &noah_capture::ToggleScreenRecording, cx)
-                        })
-                        .on_click(cx.listener(|workspace, _, window, cx| {
-                            workspace.toggle_screen_recording(window, cx)
-                        })),
-                    )
-                    .child({
-                        let camera = noah_capture::camera_wanted(cx);
-                        IconButton::new("camera-bubble", IconName::Person)
-                            .icon_size(IconSize::Small)
-                            .icon_color(if camera { Color::Default } else { Color::Muted })
-                            .toggle_state(camera)
-                            .tooltip(move |_window, cx| {
-                                Tooltip::for_action(
-                                    if camera {
-                                        "your camera is in recordings, as a rounded window in the corner"
-                                    } else {
-                                        "add your camera to recordings (needs ffmpeg)"
-                                    },
-                                    &noah_capture::ToggleCameraInRecordings,
-                                    cx,
-                                )
+                                .into();
+                                Tooltip::for_action(label, &noah_capture::ToggleScreenRecording, cx)
                             })
-                            .on_click(cx.listener(|workspace, _, _window, cx| {
-                                workspace.toggle_camera_in_recordings(cx)
-                            }))
-                    })
-            }))
-            .child(
-                IconButton::new("donate", IconName::Sparkle)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .tooltip(|_window, cx| Tooltip::for_action("donate", &OpenDonate, cx))
-                    .on_click(cx.listener(|workspace, _, window, cx| {
-                        workspace.open_donate(window, cx)
-                    })),
-            )
+                            .on_click(cx.listener(|workspace, _, window, cx| {
+                                workspace.toggle_screen_recording(window, cx)
+                            })),
+                    ),
+                )
+            })
             .child(
                 div().pb_3().child(
                     PopoverMenu::new("settings-menu")
@@ -1021,6 +950,10 @@ impl Workspace {
                 ),
             )
     }
+}
+
+fn rail_divider(color: gpui::Hsla) -> impl IntoElement {
+    div().w(px(18.)).h(px(1.)).my_0p5().bg(color)
 }
 
 impl Workspace {

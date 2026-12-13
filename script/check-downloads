@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Checks that a release on the website agrees with itself before it ships.
+
+noah's updater reads site/public/downloads/latest.json and refuses any
+download whose checksum differs from the one signed there. Replacing an
+installer without re-signing the manifest leaves every installed copy failing
+its update check, so this compares, for every installer:
+
+  * the file in site/public/downloads,
+  * its .sha256 file,
+  * its size and checksum in site/lib/site.ts (what the download page shows),
+  * its entry in latest.json (what the updater trusts).
+
+It cannot check the signature's key (that needs the private key's owner), only
+that every listed checksum matches a real file.
+
+Usage: script/check-downloads [site-directory]   (default: site)
+Exit status 1 lists every disagreement.
+"""
+
+import hashlib
+import json
+import os
+import re
+import sys
+from urllib.parse import urlparse
+
+site = sys.argv[1] if len(sys.argv) > 1 else "site"
+downloads = os.path.join(site, "public", "downloads")
+problems = []
+
+
+def digest(path):
+    hasher = hashlib.sha256()
+    with open(path, "rb") as file:
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+actual = {}
+for name in sorted(os.listdir(downloads)):
+    path = os.path.join(downloads, name)
+    if os.path.isfile(path) and not name.endswith((".sha256", ".json")):
+        actual[name] = digest(path)
+
+for name, sha in actual.items():
+    sidecar = os.path.join(downloads, name + ".sha256")
+    if os.path.exists(sidecar):
+        listed = open(sidecar).read().split()[0]
+        if listed != sha:
+            problems.append(f"{name}.sha256 says {listed[:12]}…, the file is {sha[:12]}…")
+
+site_ts = open(os.path.join(site, "lib", "site.ts")).read()
+for match in re.finditer(r"file: '([^']+)',(?:.*\n){1,6}?\s*sha256: '([0-9a-f]{64})'", site_ts):
+    name, listed = match.groups()
+    if set(listed) == {"0"}:
+        continue  # a platform with no build yet
+    if name not in actual:
+        problems.append(f"lib/site.ts lists {name}, which isn't in public/downloads")
+    elif actual[name] != listed:
+        problems.append(f"lib/site.ts shows {name} as {listed[:12]}…, the file is {actual[name][:12]}…")
+
+manifest_path = os.path.join(downloads, "latest.json")
+if os.path.exists(manifest_path):
+    manifest = json.load(open(manifest_path))
+    for key, asset in manifest.get("assets", {}).items():
+        name = os.path.basename(urlparse(asset["url"]).path)
+        if name not in actual:
+            problems.append(f"latest.json's {key} points at {name}, which isn't in public/downloads")
+        elif actual[name] != asset["sha256"]:
+            problems.append(
+                f"latest.json's {key} expects {asset['sha256'][:12]}…, {name} is {actual[name][:12]}… "
+                f"(manifest {manifest.get('version')}: re-run script/publish-downloads to re-sign it)"
+            )
+else:
+    problems.append("public/downloads/latest.json is missing, so installed copies can't update")
+
+if problems:
+    print("downloads disagree with each other:")
+    for problem in problems:
+        print("  - " + problem)
+    sys.exit(1)
+print(f"downloads agree: {len(actual)} files, latest.json, .sha256 files and lib/site.ts")

@@ -9,8 +9,8 @@ import { currentLanguage } from '@/lib/language'
 import { SCREEN_IMAGES } from '@/lib/screens'
 import './shots.css'
 
-export function generateMetadata(): Metadata {
-  const language = currentLanguage()
+export async function generateMetadata(): Promise<Metadata> {
+  const language = await currentLanguage()
   const t = dictionary(language).downloadPage
   return pageMetadata({
     path: '/download',
@@ -89,11 +89,11 @@ function Steps({ installer }: { installer: Installer }) {
   }
 }
 
-export default function DownloadPage() {
+export default async function DownloadPage() {
   const installers = availableInstallers()
   const hasLinux = installers.some((installer) => installer.platform === 'linux')
   const hasMac = installers.some((installer) => installer.platform === 'mac')
-  const language = currentLanguage()
+  const language = await currentLanguage()
   const t = dictionary(language)
 
   return (

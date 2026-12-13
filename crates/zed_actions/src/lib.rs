@@ -61,9 +61,6 @@ actions!(
         /// Opens asherin.search, where shepherd looks things up for you: the
         /// web, apis, and files on this machine, cross-referenced with sources.
         OpenAsherinSearch,
-        /// Opens asherin.eye, your own editable copy of the ADAM globe, and
-        /// starts it in the browser room.
-        OpenAsherinEye,
         /// Opens asherin.board, a whiteboard you and shepherd draw on.
         OpenAsherinBoard,
         /// Opens asherin.ledger, the money room: ai spend, receipts and

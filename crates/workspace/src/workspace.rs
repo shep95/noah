@@ -9176,13 +9176,12 @@ impl Workspace {
     }
 
     /// The folder of one of noah's own rooms this workspace shows
-    /// (asherin.chat, the board, asherin.eye...), if it is one.
+    /// (asherin.chat, the board...), if it is one.
     pub fn noah_room_folder(&self, cx: &App) -> Option<PathBuf> {
         let own = paths::home_dir().join(".noah");
-        let eye = paths::home_dir().join("noah-lab").join("asherin.eye");
         self.project.read(cx).visible_worktrees(cx).find_map(|worktree| {
             let path = worktree.read(cx).abs_path();
-            (path.starts_with(&own) || path.as_ref() == eye.as_path()).then(|| path.to_path_buf())
+            path.starts_with(&own).then(|| path.to_path_buf())
         })
     }
 

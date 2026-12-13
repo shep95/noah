@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Write latest.json, the manifest noah's updater reads, for the installers in
 # a directory (normally the website's public/downloads), signed with noah's
-# release key. When asherin-eye.tar.gz (from script/package-asherin-eye) is
-# there too, it is listed and signed as the `asherin-eye` asset.
+# release key.
 #
 # Usage: NOAH_RELEASE_SIGNING_KEY_FILE=<key.pem> script/write-release-manifest <downloads-dir> <public-base-url>
 #   e.g. script/write-release-manifest ../unlocket/public/downloads https://noah.asherin.com/downloads
@@ -42,8 +41,7 @@ for pair in \
     "linux-x86_64:noah-linux-x86_64.tar.xz" \
     "linux-aarch64:noah-linux-aarch64.tar.xz" \
     "macos-aarch64:noah-mac-aarch64.dmg" \
-    "macos-x86_64:noah-mac-x86_64.dmg" \
-    "asherin-eye:asherin-eye.tar.gz"; do
+    "macos-x86_64:noah-mac-x86_64.dmg"; do
     file="${pair#*:}"
     [[ -f "$directory/$file" ]] || continue
     keys+=("${pair%%:*}")

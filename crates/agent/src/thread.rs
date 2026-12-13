@@ -4486,6 +4486,11 @@ impl Thread {
     /// The project's `.noah` knowledge files, read fresh for each request so
     /// edits the person makes take effect immediately.
     fn project_knowledge(&self, cx: &App) -> Vec<crate::KnowledgeFile> {
+        // A folder the person hasn't trusted may be someone else's repository,
+        // and its `.noah` files would otherwise steer shepherd on every request.
+        if TrustedWorktrees::has_restricted_worktrees(&self.project.read(cx).worktree_store(), cx) {
+            return Vec::new();
+        }
         let Some(root) = self
             .project
             .read(cx)
@@ -4497,9 +4502,13 @@ impl Thread {
         };
         // These files go to the model verbatim on every request, so a key
         // pasted into one would reach the provider each time. Same
-        // redaction as tool output.
+        // redaction as tool output, then the same screening for planted
+        // instructions and hidden characters as anything else read from disk.
         let known_secrets = crate::trust::brokered_secrets(cx);
-        let redact = |text: &str| noah_trust::secrets::redact(text, &known_secrets).text;
+        let redact = |text: &str| {
+            noah_trust::injection::screen(&noah_trust::secrets::redact(text, &known_secrets).text)
+                .text
+        };
         let mut knowledge: Vec<crate::KnowledgeFile> = noah_trust::project_files::CONTEXT_FILES
             .iter()
             .filter_map(|(name, label)| {

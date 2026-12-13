@@ -52,8 +52,7 @@
     "history",
     "contextMenus",
     "offscreen",
-    "search",
-    "nativeMessaging"
+    "search"
   ],
   "host_permissions": [
     "<all_urls>"

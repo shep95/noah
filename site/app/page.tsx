@@ -6,8 +6,8 @@ import { DEFAULT_LANGUAGE, dictionary } from '@/lib/i18n'
 import { currentLanguage } from '@/lib/language'
 import { availableInstallers } from '@/lib/installers'
 
-export function generateMetadata(): Metadata {
-  const language = currentLanguage()
+export async function generateMetadata(): Promise<Metadata> {
+  const language = await currentLanguage()
   return pageMetadata({
     path: '/',
     title: HOME_TITLE,
@@ -46,8 +46,8 @@ function Lines({ text }: { text: string }) {
   )
 }
 
-export default function Home() {
-  const language = currentLanguage()
+export default async function Home() {
+  const language = await currentLanguage()
   const t = dictionary(language)
   const [readsFirst, yourModels, yourImage, looksOutward] = t.features
   const installers = availableInstallers()
@@ -69,6 +69,17 @@ export default function Home() {
               <Download language={language} t={t.download} installers={installers} />
             </div>
           </section>
+
+          {/* The product itself, before any description of it. */}
+          <figure className="l-hero-shot">
+            <img
+              src="/screens/shepherd.jpg"
+              alt="noah with shepherd's panel beside the code"
+              width={1200}
+              height={764}
+              fetchPriority="high"
+            />
+          </figure>
 
           <div className="l-glass" id="features">
             <div className="l-feature-row l-reveal">
@@ -187,7 +198,7 @@ export default function Home() {
               <p className="l-feat-num">{inside.eyebrow}</p>
               <h2 className="l-inside-title">{inside.title}</h2>
               <p className="l-inside-lede">{inside.lede}</p>
-              <details className="l-inside-details">
+              <details className="l-inside-details" open>
                 <summary>{inside.summary}</summary>
                 <ul className="l-inside-list">
                   {inside.items.map((item) => (

@@ -29,8 +29,8 @@ function wallpapers(): Wallpaper[] {
   return [{ name: 'fog', src: '/wallpaper.jpg' }, ...extra]
 }
 
-export default function Shell({ children }: { children: React.ReactNode }) {
-  const language = currentLanguage()
+export default async function Shell({ children }: { children: React.ReactNode }) {
+  const language = await currentLanguage()
   const t = dictionary(language)
   const to = (path: string) => localized(path, language)
   return (

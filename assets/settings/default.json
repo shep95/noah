@@ -327,7 +327,7 @@
   // its own wallpaper. Choose one in Settings > Appearance > Background.
   // "wallpaper": "/path/to/image.jpg",
   // How visible the wallpaper is, from 0 (hidden) to 1 (full strength).
-  "wallpaper_opacity": 0.5,
+  "wallpaper_opacity": 0.25,
   // Whether the noah theme takes its colors from the wallpaper.
   "wallpaper_adapts_theme": true,
   // How much noah may interrupt you. "off" shows notices as they happen;

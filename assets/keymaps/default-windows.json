@@ -655,16 +655,17 @@
     "use_key_equivalents": true,
     "bindings": {
       // Rooms: one keystroke to move between writing, shepherd, files, changes
-      // and the terminal.
-      "ctrl-alt-1": "workspace::EnterWriteRoom",
-      "ctrl-alt-2": "workspace::EnterShepherdRoom",
-      "ctrl-alt-3": "workspace::EnterFilesRoom",
-      "ctrl-alt-4": "workspace::EnterChangesRoom",
-      "ctrl-alt-5": "workspace::EnterTerminalRoom",
-      "ctrl-alt-6": "workspace::EnterBrowserRoom",
-      "ctrl-alt-7": "workspace::EnterMissionRoom",
-      "ctrl-alt-8": "capture::TakeScreenshot",
-      "ctrl-alt-9": "capture::ToggleScreenRecording",
+      // and the terminal. Not ctrl-alt on Windows: there ctrl-alt is AltGr, which
+      // types { [ ] } @ and more on German, Polish, Nordic and other layouts.
+      "ctrl-1": "workspace::EnterWriteRoom",
+      "ctrl-2": "workspace::EnterShepherdRoom",
+      "ctrl-3": "workspace::EnterFilesRoom",
+      "ctrl-4": "workspace::EnterChangesRoom",
+      "ctrl-5": "workspace::EnterTerminalRoom",
+      "ctrl-6": "workspace::EnterBrowserRoom",
+      "ctrl-7": "workspace::EnterMissionRoom",
+      "ctrl-shift-8": "capture::TakeScreenshot",
+      "ctrl-shift-9": "capture::ToggleScreenRecording",
       // Move focus between the major regions of the window (editor, open
       // panels, status bar). Accessibility navigation; mirrors VS Code's
       // "Focus Next/Previous Part". `ctrl-f6` mirrors `f6` so region navigation

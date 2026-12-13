@@ -56,21 +56,21 @@ const SECURITY_HEADERS = [
 ]
 
 // Files that are not pages carry a policy that lets them do nothing if someone
-// opens one directly. Pages get their nonce policy from middleware.ts; the two
+// opens one directly. Pages get their nonce policy from proxy.ts; the two
 // must never overlap, because two policies on one response both apply.
 const LOCKED_DOWN_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; sandbox"
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
-  images: { unoptimized: false },
-  experimental: {
-    // Pages render per request (for the CSP nonce), so the files the founder
-    // page and the wallpaper picker look for at render time must ship with
-    // the server functions, not only with the CDN copy of public/.
-    outputFileTracingIncludes: {
-      '/**': ['./public/wallpapers/**/*', './public/founder.jpg', './public/downloads/latest.json'],
-    },
+  // The site draws plain <img> tags and never uses next/image, so the image
+  // optimizer, where most of Next's past advisories lived, stays switched off.
+  images: { unoptimized: true },
+  // Pages render per request (for the CSP nonce), so the files the founder
+  // page and the wallpaper picker look for at render time must ship with
+  // the server functions, not only with the CDN copy of public/.
+  outputFileTracingIncludes: {
+    '/**': ['./public/wallpapers/**/*', './public/founder.jpg', './public/downloads/latest.json'],
   },
 
   async headers() {

@@ -37,7 +37,7 @@ function refuse(status: 403 | 404) {
   })
 }
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
   if (isProbePath(pathname)) return refuse(404)
   if (isBlockedAgent(request.headers.get('user-agent'))) return refuse(403)

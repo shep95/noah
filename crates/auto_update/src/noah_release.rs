@@ -76,7 +76,7 @@ impl Manifest {
         self.assets.get(&format!("{os}-{arch}"))
     }
 
-    /// Any asset by its exact key, such as [`ASHERIN_EYE_ASSET`].
+    /// Any asset by its exact key.
     pub fn asset(&self, key: &str) -> Option<&Asset> {
         self.assets.get(key)
     }
@@ -123,11 +123,6 @@ impl Manifest {
     }
 }
 
-/// The manifest key of asherin.eye's source tarball, which
-/// `script/package-asherin-eye` builds and `script/write-release-manifest`
-/// lists and signs next to the installers.
-pub const ASHERIN_EYE_ASSET: &str = "asherin-eye";
-
 /// Reads the release manifest. Nothing in it is trustworthy until
 /// [`Manifest::verify_signature`] passes.
 pub async fn fetch_manifest(
@@ -157,31 +152,6 @@ pub async fn fetch_manifest(
         "noah's release list is larger than {MAX_MANIFEST_BYTES} bytes, so it wasn't trusted"
     );
     serde_json::from_slice(&body).context("noah's release information couldn't be read")
-}
-
-/// asherin.eye's source tarball as noah's release key published it. The
-/// checksum can be trusted because the signature covers every asset line.
-pub async fn fetch_asherin_eye_asset(
-    client: &HttpClientWithUrl,
-    release_channel: Option<ReleaseChannel>,
-) -> Result<Asset> {
-    let manifest = fetch_manifest(client, release_channel).await?;
-    asherin_eye_asset(&manifest, &release_public_key()?)
-}
-
-fn asherin_eye_asset(manifest: &Manifest, public_key: &[u8]) -> Result<Asset> {
-    manifest.verify_signature_with(public_key).map_err(|_| {
-        anyhow::anyhow!(
-            "noah's release list isn't signed by noah's release key, so asherin.eye wasn't \
-             downloaded"
-        )
-    })?;
-    manifest.asset(ASHERIN_EYE_ASSET).cloned().ok_or_else(|| {
-        anyhow::anyhow!(
-            "noah {} doesn't publish asherin.eye yet; try again after the next release",
-            manifest.version
-        )
-    })
 }
 
 const RELEASE_PUBLIC_KEY_HEX: &str = include_str!("../release_public_key.txt");
@@ -378,8 +348,8 @@ mod tests {
     }
 
     // Written by script/write-release-manifest itself (NOAH_BUILD=42) for a
-    // downloads directory holding a Linux installer and asherin-eye.tar.gz,
-    // signed with another throwaway key.
+    // downloads directory holding a Linux installer and the asherin-eye.tar.gz
+    // that older releases published, signed with another throwaway key.
     const EYE_PUBLIC_KEY: &str = "a03b4b37461df07451933138854b8de8c98defe6dac7b57e74ec6b8c1c10a9bb";
     const EYE_MANIFEST: &str = r#"{
       "build": 42,
@@ -399,19 +369,12 @@ mod tests {
     }
 
     #[test]
-    fn the_eye_asset_is_signed_and_harmless_to_the_updater() {
+    fn an_extra_asset_key_is_signed_and_harmless_to_the_updater() {
         let manifest: Manifest = serde_json::from_str(EYE_MANIFEST).expect("parses");
         let key = key_from_hex(EYE_PUBLIC_KEY);
         manifest
             .verify_signature_with(&key)
-            .expect("the script's signature covers the eye asset");
-
-        let eye = asherin_eye_asset(&manifest, &key).expect("signed eye asset");
-        assert_eq!(eye.url, "https://example.com/downloads/asherin-eye.tar.gz");
-        assert_eq!(
-            eye.sha256,
-            "47c215b5f70eb9c9b4bcb2c027007d6cf38a899f40d1d1da6922e49308b15b69"
-        );
+            .expect("the script's signature covers every asset line");
 
         // The updater looks installers up by `std::env::consts::{OS, ARCH}`,
         // none of which is `asherin`/`eye`, so the extra key never stands in
@@ -429,36 +392,6 @@ mod tests {
         ] {
             assert!(manifest.asset_for(os, arch).is_none(), "{os}-{arch}");
         }
-    }
-
-    #[test]
-    fn a_tampered_or_missing_eye_asset_is_refused() {
-        let key = key_from_hex(EYE_PUBLIC_KEY);
-
-        let mut tampered: Manifest = serde_json::from_str(EYE_MANIFEST).expect("parses");
-        if let Some(asset) = tampered.assets.get_mut(ASHERIN_EYE_ASSET) {
-            asset.sha256 = "00".repeat(32);
-        }
-        assert!(tampered.verify_signature_with(&key).is_err());
-        let error = asherin_eye_asset(&tampered, &key).expect_err("tampered");
-        assert!(error.to_string().contains("isn't signed"), "{error}");
-
-        let mut redirected: Manifest = serde_json::from_str(EYE_MANIFEST).expect("parses");
-        if let Some(asset) = redirected.assets.get_mut(ASHERIN_EYE_ASSET) {
-            asset.url = "https://attacker.example/asherin-eye.tar.gz".into();
-        }
-        assert!(asherin_eye_asset(&redirected, &key).is_err());
-
-        let mut removed: Manifest = serde_json::from_str(EYE_MANIFEST).expect("parses");
-        removed.assets.remove(ASHERIN_EYE_ASSET);
-        assert!(
-            asherin_eye_asset(&removed, &key).is_err(),
-            "dropping an asset breaks the signature too"
-        );
-
-        let without_eye = signed_manifest();
-        let error = asherin_eye_asset(&without_eye, &test_key()).expect_err("no eye");
-        assert!(error.to_string().contains("doesn't publish"), "{error}");
     }
 
     #[test]

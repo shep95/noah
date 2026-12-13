@@ -37,6 +37,10 @@ export default function Effects() {
         })
       })
 
+    // Lines and rows start hidden only once this script runs and can bring
+    // them in; without it (crawlers, link previews) everything is shown.
+    document.documentElement.classList.add('l-js')
+
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {

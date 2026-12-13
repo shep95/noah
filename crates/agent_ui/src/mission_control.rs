@@ -532,7 +532,7 @@ impl MissionControlPanel {
             .gap_2()
             .child(Label::new(title).size(LabelSize::Small).color(Color::Muted))
             .when_some(detail, |this, detail| {
-                this.child(Label::new(detail).size(LabelSize::XSmall).color(Color::Muted))
+                this.child(Label::new(detail).size(LabelSize::Small).color(Color::Muted))
             })
     }
 
@@ -581,7 +581,7 @@ impl MissionControlPanel {
                             .flex_1()
                             .min_w_0()
                             .child(Label::new(row.title.clone()).size(LabelSize::Small).truncate())
-                            .child(Label::new(detail).size(LabelSize::XSmall).color(Color::Muted)),
+                            .child(Label::new(detail).size(LabelSize::Small).color(Color::Muted)),
                     )
                     .child(
                         Button::new(("fleet-open", index), "open")
@@ -699,7 +699,7 @@ impl MissionControlPanel {
                             .flex_1()
                             .min_w_0()
                             .child(Label::new(bundle.title.clone()).size(LabelSize::Small).truncate())
-                            .child(Label::new(detail).size(LabelSize::XSmall).color(Color::Muted)),
+                            .child(Label::new(detail).size(LabelSize::Small).color(Color::Muted)),
                     )
                     .when(problems > 0, |this| {
                         this.child(
@@ -1058,7 +1058,7 @@ impl MissionControlPanel {
                 )
             })
             .children(lines.into_iter().map(|line| {
-                Label::new(line).size(LabelSize::XSmall).color(Color::Muted)
+                Label::new(line).size(LabelSize::Small).color(Color::Muted)
             }))
             .children(
                 self.snapshot
