@@ -9160,7 +9160,7 @@ impl Workspace {
                     .rounded(px(14.))
                     .border_1()
                     .border_color(cx.theme().colors().border)
-                    .bg(cx.theme().colors().panel_background)
+                    .bg(cx.theme().colors().panel_background.opacity(0.35))
                     .p(px(3.))
                     .overflow_hidden()
             .map(|this| match self.room_center_override(cx) {
