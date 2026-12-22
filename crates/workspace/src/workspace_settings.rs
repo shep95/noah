@@ -172,9 +172,9 @@ impl Settings for WorkspaceSettings {
                         .unwrap_or(250),
                 ),
             },
-            wallpaper: workspace.wallpaper.clone(),
-            wallpaper_opacity: workspace.wallpaper_opacity.unwrap_or(0.22),
-            wallpaper_adapts_theme: workspace.wallpaper_adapts_theme.unwrap_or(true),
+            wallpaper: None,
+            wallpaper_opacity: 0.86,
+            wallpaper_adapts_theme: false,
             quiet: workspace.quiet.unwrap_or_default(),
         }
     }

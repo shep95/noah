@@ -4465,7 +4465,6 @@ impl ThreadView {
         }
 
         let focus_handle = self.message_editor.focus_handle(cx);
-        let editor_bg_color = cx.theme().colors().editor_background;
 
         let editor_expanded = self.editor_expanded;
         let (expand_icon, expand_tooltip) = if editor_expanded {
@@ -4506,10 +4505,8 @@ impl ThreadView {
                     // conversation does, rather than a strip across the panel.
                     .px_3()
                     .py_2()
-                    .rounded(px(18.))
-                    .border_1()
-                    .border_color(cx.theme().colors().border)
-                    .bg(editor_bg_color)
+                    .rounded(px(14.))
+                    .bg(cx.theme().colors().surface_background)
                     .shadow_md()
                     .flex_shrink_1()
                     .flex_grow_0()

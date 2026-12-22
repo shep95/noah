@@ -10001,19 +10001,14 @@ impl Render for Workspace {
             // It is only visible where the theme's surfaces are translucent (the
             // noah theme uses a semi-transparent editor background); with opaque
             // themes the panes cover it entirely, so this is a no-op for them.
-            // Uses the user's configured wallpaper when set, else the bundled one.
             .child({
-                let wallpaper = WorkspaceSettings::get_global(cx);
-                let source: ImageSource = match wallpaper.wallpaper.as_deref() {
-                    Some(path) => std::path::PathBuf::from(path).into(),
-                    None => "images/noah/wallpaper.jpg".into(),
-                };
+                let source: ImageSource = "images/noah/lotus.webp".into();
                 img(source)
                     .absolute()
                     .inset_0()
                     .size_full()
                     .object_fit(ObjectFit::Cover)
-                    .opacity(wallpaper.wallpaper_opacity)
+                    .opacity(0.86)
             })
             // Expose the title bar as an ARIA toolbar so region navigation
             // (FocusNextPart) can reach the top bar's controls and assistive

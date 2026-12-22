@@ -931,7 +931,12 @@ impl ChatTreePanel {
                                     )
                                 })
                                 .child(
-                                    Label::new(format!("{glyph}{title}"))
+                                    Label::new(if title.chars().count() > 24 {
+                                        let short: String = title.chars().take(23).collect();
+                                        format!("{glyph}{short}…")
+                                    } else {
+                                        format!("{glyph}{title}")
+                                    })
                                         .size(LabelSize::Small)
                                         .color(if is_active {
                                             Color::Default

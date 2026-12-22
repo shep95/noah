@@ -1,4 +1,4 @@
-use gpui::Entity;
+use gpui::{Entity, StyledImage as _};
 use gpui::{
     Action, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Window,
     actions, div, px,
@@ -195,39 +195,20 @@ pub(crate) fn room_actions(div: Div, cx: &mut Context<Workspace>) -> Div {
 
 struct CaptureNotification;
 
-/// The backgrounds shipped in `assets/images/noah/wallpapers`, as menu label
-/// and file name; any image added there appears here.
-fn bundled_backgrounds(cx: &App) -> Vec<(String, String)> {
-    let directory = "images/noah/wallpapers/";
-    let mut backgrounds: Vec<(String, String)> = cx
-        .asset_source()
-        .list(directory)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|path| {
-            let name = path.strip_prefix(directory)?.to_string();
-            let lowercase = name.to_lowercase();
-            let is_image = [".jpg", ".jpeg", ".png", ".webp"]
-                .iter()
-                .any(|extension| lowercase.ends_with(extension));
-            if !is_image || name.contains('/') {
-                return None;
-            }
-            let stem = name
-                .rsplit_once('.')
-                .map_or(name.as_str(), |(stem, _)| stem);
-            let label = stem.replace(['-', '_'], " ");
-            Some((label, name))
-        })
-        .collect();
-    backgrounds.sort();
-    backgrounds
+fn open_studio(cx: &mut App) -> anyhow::Result<()> {
+    let directory = paths::data_dir().join("studio");
+    std::fs::create_dir_all(&directory)?;
+    let file = directory.join("index.html");
+    std::fs::write(&file, include_bytes!("noah_studio.html"))?;
+    let url = url::Url::from_file_path(file)
+        .map_err(|_| anyhow::anyhow!("invalid studio path"))?;
+    cx.open_url(url.as_str());
+    Ok(())
 }
 
 /// The rail's settings menu: the things people reach for most, one click
 /// away, with everything else behind "all settings".
 fn settings_menu(window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
-    let adapts = crate::WorkspaceSettings::get_global(cx).wallpaper_adapts_theme;
     let recording = noah_capture::is_recording(cx);
     let camera = noah_capture::camera_wanted(cx);
     ContextMenu::build(window, cx, move |menu, _window, cx| {
@@ -240,32 +221,6 @@ fn settings_menu(window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
                     page: "Appearance".into(),
                     target: None,
                 }),
-            )
-            .header("background")
-            .action(
-                "noah default",
-                Box::new(zed_actions::UseBundledBackground {
-                    name: String::new(),
-                }),
-            );
-        let menu = bundled_backgrounds(cx)
-            .into_iter()
-            .fold(menu, |menu, (label, name)| {
-                menu.action(label, Box::new(zed_actions::UseBundledBackground { name }))
-            });
-        let menu = menu
-            .action(
-                "upload your own…",
-                Box::new(zed_actions::ChooseBackgroundImage),
-            )
-            .toggleable_entry(
-                "colors follow the background",
-                adapts,
-                IconPosition::Start,
-                Some(Box::new(zed_actions::ToggleBackgroundColors)),
-                |window, cx| {
-                    window.dispatch_action(Box::new(zed_actions::ToggleBackgroundColors), cx)
-                },
             )
             .action(
                 "language",
@@ -610,19 +565,14 @@ impl Workspace {
         let colors = cx.theme().colors();
         let status = cx.theme().status();
 
-        div()
+        let controls = v_flex()
             .id("room-rail")
-            .flex()
-            .flex_col()
+            .relative()
+            .size_full()
             .items_center()
-            .flex_none()
-            .w(px(44.))
-            .h_full()
-            .pt_3()
-            .gap_2()
-            .bg(colors.title_bar_background)
-            .border_r_1()
-            .border_color(colors.border_variant)
+            .overflow_y_scroll()
+            .p(px(6.))
+            .gap(px(5.))
             .children(Room::ALL.into_iter().map(|room| {
                 let is_active = room == active_room
                     && (!in_noah_room
@@ -636,22 +586,26 @@ impl Workspace {
                     Some(badge) => format!("{label} · {}", noah_i18n::t(cx, badge)).into(),
                     None => label.into(),
                 };
-                h_flex()
+                let caption = match room {
+                    Room::Write => "editor",
+                    Room::Files => "projects",
+                    Room::Mission => "tasks",
+                    Room::Changes => "git",
+                    _ => room.label(),
+                };
+                let color = if is_active { Color::Default } else { Color::Muted };
+                v_flex()
+                    .id(room.label())
                     .relative()
                     .w_full()
+                    .flex_none()
+                    .h(px(48.))
+                    .items_center()
                     .justify_center()
-                    .when(is_active, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(px(6.))
-                                .bottom(px(6.))
-                                .w(px(2.))
-                                .rounded_r_sm()
-                                .bg(colors.text),
-                        )
-                    })
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .hover(|this| this.bg(colors.element_hover))
+                    .when(is_active, |this| this.bg(colors.element_selected))
                     .when_some(badge.filter(|_| !silent), |this, _| {
                         this.child(ui::animation::fade_in(
                             div()
@@ -668,19 +622,37 @@ impl Workspace {
                             (gpui::ElementId::from("room-badge"), room.label()),
                         ))
                     })
-                    .child(
-                        IconButton::new(room.label(), room.icon())
-                            .icon_size(IconSize::Small)
-                            .icon_color(if is_active { Color::Default } else { Color::Muted })
-                            .toggle_state(is_active)
-                            .tooltip(move |_window, cx| {
-                                Tooltip::for_action(tooltip_label.clone(), &*room.action(), cx)
-                            })
-                            .on_click(cx.listener(move |workspace, _, window, cx| {
-                                workspace.enter_room(room, window, cx);
-                            })),
-                    )
+                    .child(Icon::new(room.icon()).size(IconSize::Small).color(color))
+                    .child(Label::new(caption).size(LabelSize::XSmall).color(color))
+                    .tooltip(move |_window, cx| {
+                        Tooltip::for_action(tooltip_label.clone(), &*room.action(), cx)
+                    })
+                    .on_click(cx.listener(move |workspace, _, window, cx| {
+                        workspace.enter_room(room, window, cx);
+                    }))
             }))
+            .when(!focus, |this| {
+                this.child(
+                    v_flex()
+                        .id("noah-studio")
+                        .w_full()
+                        .flex_none()
+                        .h(px(48.))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.))
+                        .cursor_pointer()
+                        .hover(|this| this.bg(colors.element_hover))
+                        .child(Icon::new(IconName::Plus).size(IconSize::Small).color(Color::Muted))
+                        .child(Label::new("studio").size(LabelSize::XSmall).color(Color::Muted))
+                        .tooltip(Tooltip::text("Open studio and plugins in your browser"))
+                        .on_click(|_, _, cx| {
+                            if let Err(error) = open_studio(cx) {
+                                log::error!("could not open studio: {error}");
+                            }
+                        }),
+                )
+            })
             // Rooms, then shepherd's own apps, then your pinned sites: a line
             // between the groups so twenty icons read as three short lists.
             .child(rail_divider(colors.border_variant))
@@ -948,6 +920,30 @@ impl Workspace {
                         .anchor(gpui::Anchor::BottomLeft)
                         .menu(|window, cx| Some(settings_menu(window, cx))),
                 ),
+            );
+
+        div()
+            .flex_none()
+            .w(px(100.))
+            .h_full()
+            .p(px(10.))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .rounded(px(16.))
+                    .overflow_hidden()
+                    .bg(colors.background)
+                    .shadow_md()
+                    .child(
+                        gpui::img("images/noah/lotus.webp")
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Cover)
+                            .opacity(0.52),
+                    )
+                    .child(controls),
             )
     }
 }

@@ -6761,6 +6761,17 @@ impl Render for AgentPanel {
             .justify_between()
             .track_focus(&self.focus_handle)
             .bg(cx.theme().colors().panel_background)
+            .rounded(px(16.))
+            .overflow_hidden()
+            .child({
+                use gpui::StyledImage as _;
+                gpui::img("images/noah/lotus.webp")
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .opacity(0.76)
+            })
             .on_action(cx.listener(|this, action: &NewThread, window, cx| {
                 this.new_thread(action, window, cx);
             }))
