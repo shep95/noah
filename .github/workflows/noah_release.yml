@@ -34,7 +34,7 @@ env:
 
 jobs:
   linux-windows:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
@@ -53,8 +53,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: noah-release-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: noah-release-
+          key: noah-release-ubuntu24-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: noah-release-ubuntu24-
 
       - name: Linux build dependencies
         run: |
@@ -79,19 +79,26 @@ jobs:
           cargo test --release -p noah_trust -p noah_device -p web_search_providers \
             -p theme -p asherin_chat -p noah_addons
 
-      - name: Linux packages
-        run: script/build-linux-package
-
       - name: Windows installer
         run: script/build-windows-cross
 
       - uses: actions/upload-artifact@v4
         with:
-          name: noah-linux-windows
+          name: noah-windows-x86_64
+          path: dist/noah-windows-x86_64.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Linux packages
+        run: script/build-linux-package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: noah-linux
           path: |
             dist/noah-linux-x86_64.tar.xz
             dist/noah-linux-amd64.deb
-            dist/noah-windows-x86_64.exe
+          if-no-files-found: error
           retention-days: 30
 
   mac:
@@ -99,7 +106,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             target: aarch64-apple-darwin
             arch: aarch64
           - runner: macos-15-intel
@@ -144,7 +151,7 @@ jobs:
 
   publish:
     needs: [linux-windows, mac]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       # `secrets` cannot be read in a step's `if`, so their presence is
