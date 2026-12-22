@@ -38,6 +38,9 @@ export CARGO_PROFILE_RELEASE_LTO=false
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 export CARGO_PROFILE_RELEASE_DEBUG=false
 
+# Populate the registry before checking bindings on a clean runner.
+cargo fetch --locked --target "$TARGET"
+
 # rquickjs-sys (the add-on sandbox) ships pregenerated bindings per target and
 # has none for gnullvm, though gnullvm and gnu share the mingw x86_64 ABI, so
 # the gnu bindings are the right ones. Its build script reads the file from

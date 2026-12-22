@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Run from Git Bash on x64 Windows with Rust MSVC, Visual Studio C++ tools,
+# Windows SDK and NSIS 3 (amd64-unicode support).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "$(uname -s)" in
+  MINGW*|MSYS*) ;;
+  *) echo "Use Git Bash on Windows. For Linux use script/build-windows-cross." >&2; exit 1 ;;
+esac
+export PATH="$PATH:/usr/bin:$HOME/.cargo/bin:/c/Program Files (x86)/NSIS:/c/Program Files/NSIS"
+for tool in git rustup cargo makensis cygpath; do
+  command -v "$tool" >/dev/null || { echo "Missing $tool on PATH" >&2; exit 1; }
+done
+target=x86_64-pc-windows-msvc
+NOAH_BUILD=$(git log -1 --format=%ct)
+export NOAH_BUILD
+version=$(/usr/bin/date -u -d "@$NOAH_BUILD" +%Y.%-m.%-d)
+export ZED_RELEASE_CHANNEL=stable RELEASE_CHANNEL=stable ZED_BUNDLE=true
+export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=false
+export CARGO_TARGET_DIR="$PWD/target"
+rustup target add "$target"
+cargo test --locked --release --target "$target" -p noah_trust -p noah_device \
+  -p web_search_providers -p theme -p asherin_chat -p noah_addons
+cargo build --locked --release --target "$target" -p zed -p cli
+release="$PWD/target/$target/release"
+mkdir -p dist
+tmp=$(mktemp -d "$PWD/dist/noah.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+stage="$tmp/stage"
+mkdir -p "$stage/bin" "$stage/x64"
+cp "$release/zed.exe" "$stage/noah.exe"
+cp "$release/cli.exe" "$stage/bin/noah.exe"
+cp "$release/conpty.dll" "$stage/"
+cp "$release/OpenConsole.exe" "$stage/x64/"
+bash script/fetch-agent-browser win32-x64 "$stage/agent-browser.exe"
+for file in noah.exe bin/noah.exe conpty.dll x64/OpenConsole.exe agent-browser.exe agent-browser-LICENSE; do
+  test -s "$stage/$file" || { echo "Missing or empty $file" >&2; exit 1; }
+done
+installer="$tmp/setup.exe"
+(
+  cd script/installer
+  MSYS2_ARG_CONV_EXCL='*' makensis /V2 "/DVERSION=$version" \
+    "/DSTAGE=$(cygpath -aw "$stage")" "/DOUTFILE=$(cygpath -aw "$installer")" noah.nsi
+)
+test -s "$installer"
+out=dist/noah-windows-x86_64.exe
+mv -f "$installer" "$out"
+sha256sum "$out" > "$out.sha256"
+echo "Built unsigned installer $out"
