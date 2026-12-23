@@ -1,49 +1,90 @@
 use agent_client_protocol::schema::v1 as acp;
 use agent_ui::thread_metadata_store::{ThreadMetadata, ThreadMetadataStore};
 use agent_ui::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource};
+use editor::{Editor, EditorElement, EditorStyle};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Render, SharedString, Stateful,
-    WeakEntity, Window, px,
+    AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Pixels,
+    Render, SharedString, Stateful, Subscription, TextStyle, WeakEntity, Window, px,
 };
+use settings::Settings as _;
+use theme_settings::ThemeSettings;
 use ui::prelude::*;
-use ui::{Divider, Tooltip};
 use workspace::{
-    MultiWorkspace, Room, Sidebar as WorkspaceSidebar, SidebarEvent, SidebarSide, Workspace,
+    MultiWorkspace, Sidebar as WorkspaceSidebar, SidebarEvent, SidebarSide, Workspace, noah_palette,
 };
 
-const RAIL_WIDTH: f32 = 56.;
-const LIST_WIDTH: f32 = 248.;
+const RAIL_WIDTH: f32 = 90.;
+const LIST_WIDTH: f32 = 272.;
 const RECENT_LIMIT: usize = 12;
 
-/// noah's home sidebar: the icon rail on the window's edge, then the chats.
-/// It replaces the stock threads list so the window reads as one calm place
-/// to talk to shepherd, with every room one click away.
+/// noah's home sidebar: the rooms rail on the window's edge, then the
+/// threads. It replaces the stock threads list so the window reads as one
+/// calm place to talk to shepherd, with every room one click away.
 pub struct NoahHome {
     multi_workspace: WeakEntity<MultiWorkspace>,
     focus_handle: FocusHandle,
+    search_editor: Entity<Editor>,
+    observed_workspace: Option<(EntityId, Subscription)>,
 }
 
 impl NoahHome {
-    pub fn new(multi_workspace: WeakEntity<MultiWorkspace>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        multi_workspace: WeakEntity<MultiWorkspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         if let Some(store) = ThreadMetadataStore::try_global(cx) {
             cx.observe(&store, |_, _, cx| cx.notify()).detach();
         }
-        Self {
+        let search_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("search threads", window, cx);
+            editor
+        });
+        cx.subscribe(&search_editor, |_, _, event, cx| {
+            if let editor::EditorEvent::BufferEdited = event {
+                cx.notify();
+            }
+        })
+        .detach();
+        // The rail shows which room is open, so it redraws whenever the
+        // window's active workspace changes or opens a different room.
+        if let Some(multi_workspace) = multi_workspace.upgrade() {
+            cx.observe(&multi_workspace, |this, _, cx| {
+                this.observe_active_workspace(cx);
+                cx.notify();
+            })
+            .detach();
+        }
+        let mut this = Self {
             multi_workspace,
             focus_handle: cx.focus_handle(),
+            search_editor,
+            observed_workspace: None,
+        };
+        this.observe_active_workspace(cx);
+        this
+    }
+
+    fn observe_active_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace(cx) else {
+            return;
+        };
+        if self
+            .observed_workspace
+            .as_ref()
+            .is_some_and(|(id, _)| *id == workspace.entity_id())
+        {
+            return;
         }
+        let subscription = cx.observe(&workspace, |_, _, cx| cx.notify());
+        self.observed_workspace = Some((workspace.entity_id(), subscription));
     }
 
     fn workspace(&self, cx: &App) -> Option<Entity<Workspace>> {
         self.multi_workspace
             .upgrade()
             .map(|multi_workspace| multi_workspace.read(cx).workspace().clone())
-    }
-
-    fn enter_room(&self, room: Room, window: &mut Window, cx: &mut App) {
-        if let Some(workspace) = self.workspace(cx) {
-            workspace.update(cx, |workspace, cx| workspace.enter_room(room, window, cx));
-        }
     }
 
     fn agent_panel(&self, window: &mut Window, cx: &mut App) -> Option<Entity<AgentPanel>> {
@@ -55,22 +96,19 @@ impl NoahHome {
         })
     }
 
-    fn new_chat(&self, prefill: Option<&'static str>, window: &mut Window, cx: &mut App) {
+    fn new_chat(&self, prefill: &'static str, window: &mut Window, cx: &mut App) {
         let Some(panel) = self.agent_panel(window, cx) else {
             return;
         };
-        panel.update(cx, |panel, cx| match prefill {
-            Some(text) => {
-                panel.new_thread_with_content(
-                    AgentInitialContent::ContentBlock {
-                        blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(text))],
-                        auto_submit: false,
-                    },
-                    window,
-                    cx,
-                );
-            }
-            None => panel.new_thread(&agent_ui::NewThread, window, cx),
+        panel.update(cx, |panel, cx| {
+            panel.new_thread_with_content(
+                AgentInitialContent::ContentBlock {
+                    blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(prefill))],
+                    auto_submit: false,
+                },
+                window,
+                cx,
+            );
         });
     }
 
@@ -92,77 +130,91 @@ impl NoahHome {
         });
     }
 
-    fn recent_threads(&self, cx: &App) -> Vec<ThreadMetadata> {
+    /// The most recent threads, or, while something is typed in the search
+    /// box, every thread whose title contains it.
+    fn threads(&self, query: &str, cx: &App) -> Vec<ThreadMetadata> {
         let Some(store) = ThreadMetadataStore::try_global(cx) else {
             return Vec::new();
         };
+        let query = query.trim().to_lowercase();
         let mut threads: Vec<ThreadMetadata> = store
             .read(cx)
             .entries()
             .filter(|thread| !thread.archived && !thread.is_draft())
+            .filter(|thread| {
+                query.is_empty() || thread.display_title().to_lowercase().contains(&query)
+            })
             .cloned()
             .collect();
-        threads.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        threads.truncate(RECENT_LIMIT);
+        threads.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at));
+        if query.is_empty() {
+            threads.truncate(RECENT_LIMIT);
+        }
         threads
     }
 
-    fn project_names(&self, cx: &App) -> Vec<SharedString> {
-        let Some(workspace) = self.workspace(cx) else {
-            return Vec::new();
-        };
-        workspace
-            .read(cx)
-            .project()
-            .read(cx)
-            .visible_worktrees(cx)
-            .map(|worktree| SharedString::from(worktree.read(cx).root_name_str().to_string()))
-            .collect()
-    }
-
-    fn rail_button(
-        id: &'static str,
-        icon: IconName,
-        label: &'static str,
-        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        IconButton::new(id, icon)
-            .icon_size(IconSize::Small)
-            .icon_color(Color::Muted)
-            .size(ButtonSize::Large)
-            .tooltip(Tooltip::text(label))
-            .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
-    }
-
-    fn row(
-        id: impl Into<ElementId>,
-        icon: Option<IconName>,
-        label: impl Into<SharedString>,
-        cx: &App,
-    ) -> Stateful<Div> {
-        let colors = cx.theme().colors();
+    fn row(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
         h_flex()
             .id(id)
             .w_full()
-            .h(px(32.))
-            .px_2p5()
-            .gap_2p5()
-            .rounded_lg()
+            .flex_none()
+            .h(px(36.))
+            .px(px(12.75))
+            .rounded(px(7.))
             .cursor_pointer()
-            .hover(|style| style.bg(colors.element_hover))
-            .when_some(icon, |this, icon| {
-                this.child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+            .text_size(px(15.))
+            .text_color(noah_palette::ink())
+            .hover(|style| {
+                style
+                    .bg(noah_palette::hover_background())
+                    .text_color(noah_palette::hover_text())
             })
-            .child(Label::new(label.into()).truncate())
+            .child(div().min_w_0().truncate().child(label.into()))
     }
 
     fn section(label: &'static str) -> impl IntoElement {
-        div().px_2p5().pt_4().pb_1().child(
-            Label::new(label)
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
+        div()
+            .px(px(12.))
+            .pt(px(19.))
+            .pb(px(6.))
+            .text_size(px(11.85))
+            .text_color(noah_palette::section())
+            .child(label)
+    }
+
+    fn render_search(&self, cx: &App) -> impl IntoElement {
+        let settings = ThemeSettings::get_global(cx);
+        let text_style = TextStyle {
+            color: noah_palette::search_text(),
+            font_family: settings.ui_font.family.clone(),
+            font_features: settings.ui_font.features.clone(),
+            font_fallbacks: settings.ui_font.fallbacks.clone(),
+            font_size: px(15.).into(),
+            font_weight: settings.ui_font.weight,
+            line_height: relative(1.3),
+            ..Default::default()
+        };
+        h_flex()
+            .w_full()
+            .h(px(36.))
+            .px(px(12.75))
+            .gap(px(8.))
+            .rounded(px(7.))
+            .bg(noah_palette::search_background())
+            .child(
+                Icon::new(IconName::RoomSearch)
+                    .size(IconSize::Custom(rems_from_px(17_f32)))
+                    .color(Color::Custom(noah_palette::glyph())),
+            )
+            .child(div().flex_1().min_w_0().child(EditorElement::new(
+                &self.search_editor,
+                EditorStyle {
+                    background: noah_palette::search_background(),
+                    local_player: cx.theme().players().local(),
+                    text: text_style,
+                    ..Default::default()
+                },
+            )))
     }
 }
 
@@ -191,89 +243,76 @@ impl WorkspaceSidebar for NoahHome {
 }
 
 impl Render for NoahHome {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border_variant = cx.theme().colors().border_variant;
-        let background = cx.theme().colors().background;
-        let recents = self.recent_threads(cx);
-        let projects = self.project_names(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.search_editor.read(cx).text(cx);
+        let searching = !query.trim().is_empty();
+        let threads = self.threads(&query, cx);
+        let rail: Option<AnyElement> = self.workspace(cx).map(|workspace| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.render_room_rail(window, cx).into_any_element()
+            })
+        });
 
-        let rail = v_flex()
-            .w(px(RAIL_WIDTH))
-            .h_full()
-            .flex_none()
-            .items_center()
-            .py_3()
-            .gap_1()
-            .border_r_1()
-            .border_color(border_variant)
-            .child(Self::rail_button("home-shepherd", IconName::ZedAgent, "shepherd", |this, window, cx| this.enter_room(Room::Shepherd, window, cx), cx))
-            .child(Self::rail_button("home-files", IconName::Folder, "files", |this, window, cx| this.enter_room(Room::Files, window, cx), cx))
-            .child(Self::rail_button("home-write", IconName::Pencil, "write", |this, window, cx| this.enter_room(Room::Write, window, cx), cx))
-            .child(Self::rail_button("home-changes", IconName::GitBranch, "changes", |this, window, cx| this.enter_room(Room::Changes, window, cx), cx))
-            .child(Self::rail_button("home-terminal", IconName::Terminal, "terminal", |this, window, cx| this.enter_room(Room::Terminal, window, cx), cx))
-            .child(Self::rail_button("home-browser", IconName::ToolWeb, "browser", |this, window, cx| this.enter_room(Room::Browser, window, cx), cx))
-            .child(Self::rail_button("home-mission", IconName::ListTodo, "mission control", |this, window, cx| this.enter_room(Room::Mission, window, cx), cx))
-            .child(Self::rail_button("home-device", IconName::Lock, "device", |this, window, cx| this.enter_room(Room::Device, window, cx), cx))
-            .child(div().flex_1())
-            .child(Self::rail_button("home-donate", IconName::Sparkle, "donate", |this, window, cx| {
-                if let Some(workspace) = this.workspace(cx) {
-                    workspace.update(cx, |workspace, cx| workspace.open_donate(window, cx));
-                }
-            }, cx))
-            .child(Self::rail_button("home-settings", IconName::Settings, "settings", |_, window, cx| {
-                window.dispatch_action(Box::new(zed_actions::OpenSettings), cx);
-            }, cx));
+        let pins = [
+            ("home-pin-aureon", "aureon", "aureon: "),
+            ("home-pin-axrlen", "axrlen", "@axrlen "),
+            ("home-pin-zophiel", "zophiel", "zophiel: observe "),
+        ];
 
         let list = v_flex()
+            .id("noah-home-list")
             .w(px(LIST_WIDTH))
             .h_full()
             .flex_none()
-            .px_3()
-            .pt_4()
-            .gap_0p5()
+            .overflow_y_scroll()
+            .pt(px(16.5))
+            .px(px(11.7))
+            .pb(px(7.5))
             .child(
-                h_flex()
-                    .px_2p5()
-                    .pb_3()
-                    .gap_1p5()
-                    .child(Label::new("noah").size(LabelSize::Large))
-                    .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(Color::Muted)),
+                div()
+                    .px(px(11.))
+                    .pt(px(6.))
+                    .pb(px(23.))
+                    .text_size(px(23.25))
+                    .text_color(noah_palette::title())
+                    .child("noah"),
             )
-            .child(Self::row("home-new-chat", Some(IconName::Pencil), "new chat", cx).on_click(cx.listener(|this, _, window, cx| this.new_chat(None, window, cx))))
-            .child(Self::row("home-shepherd-row", Some(IconName::ZedAgent), "shepherd", cx).on_click(cx.listener(|this, _, window, cx| this.enter_room(Room::Shepherd, window, cx))))
-            .child(Self::section("pinned"))
-            .child(Self::row("home-pin-aureon", None, "aureon", cx).on_click(cx.listener(|this, _, window, cx| this.new_chat(Some("aureon: "), window, cx))))
-            .child(Self::row("home-pin-axrlen", None, "axrlen", cx).on_click(cx.listener(|this, _, window, cx| this.new_chat(Some("@axrlen "), window, cx))))
-            .child(Self::row("home-pin-zophiel", None, "zophiel", cx).on_click(cx.listener(|this, _, window, cx| this.new_chat(Some("zophiel: observe "), window, cx))))
-            .child(Self::section("projects"))
-            .children(projects.into_iter().enumerate().map(|(index, name)| {
-                Self::row(("home-project", index), Some(IconName::Folder), name, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.enter_room(Room::Files, window, cx)))
-            }))
-            .child(Self::section("recents"))
-            .when(recents.is_empty(), |this| {
+            .child(self.render_search(cx))
+            .when(!searching, |this| {
+                this.child(Self::section("pinned"))
+                    .children(pins.into_iter().map(|(id, label, prefill)| {
+                        Self::row(id, label).on_click(cx.listener(move |this, _, window, cx| {
+                            this.new_chat(prefill, window, cx)
+                        }))
+                    }))
+            })
+            .child(Self::section(if searching { "threads" } else { "recents" }))
+            .when(threads.is_empty(), |this| {
                 this.child(
-                    div().px_2p5().child(
-                        Label::new("no chats yet")
-                            .size(LabelSize::Small)
-                            .color(Color::Disabled),
-                    ),
+                    div()
+                        .px(px(12.75))
+                        .text_size(px(13.))
+                        .text_color(noah_palette::section())
+                        .child(if searching {
+                            "no threads match"
+                        } else {
+                            "no threads yet"
+                        }),
                 )
             })
-            .children(recents.into_iter().enumerate().map(|(index, thread)| {
+            .children(threads.into_iter().enumerate().map(|(index, thread)| {
                 let title = thread.display_title();
-                Self::row(("home-recent", index), None, title, cx).on_click(cx.listener(
-                    move |this, _, window, cx| this.open_thread(&thread, window, cx),
-                ))
+                Self::row(("home-thread", index), title).on_click(
+                    cx.listener(move |this, _, window, cx| this.open_thread(&thread, window, cx)),
+                )
             }));
 
         h_flex()
             .id("noah-home")
             .track_focus(&self.focus_handle)
             .h_full()
-            .bg(background)
-            .child(rail)
+            .bg(noah_palette::window())
+            .children(rail)
             .child(list)
-            .child(Divider::vertical().color(ui::DividerColor::BorderVariant))
     }
 }

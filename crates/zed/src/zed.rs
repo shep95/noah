@@ -536,9 +536,14 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
 
         cx.defer(move |cx| {
             window_handle
-                .update(cx, |_, _window, cx| {
-                    let sidebar =
-                        cx.new(|cx| sidebar::noah_home::NoahHome::new(multi_workspace_handle.downgrade(), cx));
+                .update(cx, |_, window, cx| {
+                    let sidebar = cx.new(|cx| {
+                        sidebar::noah_home::NoahHome::new(
+                            multi_workspace_handle.downgrade(),
+                            window,
+                            cx,
+                        )
+                    });
                     multi_workspace_handle.update(cx, |multi_workspace, cx| {
                         multi_workspace.register_sidebar(sidebar, cx);
                     });

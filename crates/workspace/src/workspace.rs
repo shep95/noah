@@ -15,6 +15,7 @@ pub mod path_list {
 }
 pub mod path_link;
 mod persistence;
+pub mod noah_palette;
 pub mod rail_apps;
 mod room_rail;
 pub mod searchable;
@@ -9994,22 +9995,9 @@ impl Render for Workspace {
             .gap_0()
             .justify_start()
             .items_start()
-            .bg(colors.background)
+            .bg(noah_palette::window())
             .text_color(colors.text)
             .overflow_hidden()
-            // noah: wallpaper layer, painted first so it sits behind all panes.
-            // It is only visible where the theme's surfaces are translucent (the
-            // noah theme uses a semi-transparent editor background); with opaque
-            // themes the panes cover it entirely, so this is a no-op for them.
-            .child({
-                let source: ImageSource = "images/noah/lotus.webp".into();
-                img(source)
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .opacity(0.86)
-            })
             // Expose the title bar as an ARIA toolbar so region navigation
             // (FocusNextPart) can reach the top bar's controls and assistive
             // technology announces it as a toolbar. The contained controls form
@@ -10062,7 +10050,7 @@ impl Render for Workspace {
                         h_flex()
                             .flex_1()
                             .w_full()
-                            .items_start()
+                            .items_stretch()
                             .overflow_hidden()
                             // The home sidebar carries the rail on the
                             // window's edge while it is open.
@@ -10076,20 +10064,29 @@ impl Render for Workspace {
                                 |this| this.child(self.render_room_rail(window, cx)),
                             )
                             .child(
-                        // The theme background is painted on the root, under the
-                        // wallpaper; painting it here too would cover the wallpaper.
+                        // The work sits on one rounded card with the lotus behind
+                        // it. The photo only shows where the theme's surfaces are
+                        // translucent, as the noah theme's are; opaque themes cover it.
                         div()
                             .id("workspace")
-                            .h_full()
                             .relative()
                             .flex_1()
-                            .w_full()
+                            .min_w_0()
+                            .m(px(10.))
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .border_t_1()
-                            .border_b_1()
-                            .border_color(colors.border)
+                            .rounded(px(16.))
+                            .bg(noah_palette::main_card())
+                            .child({
+                                let source: ImageSource = "images/noah/lotus.webp".into();
+                                img(source)
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .opacity(0.86)
+                            })
                             .child({
                                 let this = cx.entity();
                                 canvas(

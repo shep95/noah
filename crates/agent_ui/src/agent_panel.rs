@@ -94,7 +94,7 @@ use text::OffsetRangeExt;
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, ContextMenuEntry, GradientFade, IconButton, KeyBinding, PopoverMenu,
-    PopoverMenuHandle, ProjectEmptyState, Tab, Tooltip, prelude::*, utils::WithRemSize,
+    PopoverMenuHandle, ProjectEmptyState, Tooltip, prelude::*, utils::WithRemSize,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -6339,31 +6339,6 @@ impl AgentPanel {
 
         let max_content_width = AgentSettings::get_global(cx).max_content_width;
 
-        // One switch for people who do not want to sit and approve: on, every
-        // tool call goes through without a question. The accent marks it on.
-        let auto_approve = AgentSettings::get_global(cx).auto_approve;
-        let auto_approve_button = IconButton::new("toggle-auto-approve", IconName::CheckDouble)
-            .icon_size(IconSize::Small)
-            .icon_color(if auto_approve { Color::Warning } else { Color::Muted })
-            .toggle_state(auto_approve)
-            .tooltip(move |_, cx| {
-                Tooltip::with_meta(
-                    if auto_approve { "full access is on" } else { "full access" },
-                    None,
-                    if auto_approve {
-                        "shepherd edits, runs commands and browses without asking. wiping the disk is still refused, and each message can be restored. press to be asked again"
-                    } else {
-                        "let shepherd edit, run commands and browse without asking you first"
-                    },
-                    cx,
-                )
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                update_settings_file(this.fs.clone(), cx, move |settings, _| {
-                    settings.agent.get_or_insert_default().auto_approve = Some(!auto_approve);
-                });
-            }));
-
         let base_container = h_flex()
             .size_full()
             .when(
@@ -6375,16 +6350,33 @@ impl AgentPanel {
 
         let empty_thread_title = matches!(mode, ToolbarMode::EmptyThread).then(|| {
             Label::new(format!("new {} thread", selected_agent_label))
-                .color(Color::Muted)
+                .size(LabelSize::Custom(rems_from_px(15_f32)))
+                .color(Color::Custom(workspace::noah_palette::heading()))
                 .truncate()
                 .into_any_element()
         });
+        // shepherd's own glyph is the window's; only another agent, or the
+        // terminal, needs its icon beside the title.
+        let shows_agent_icon = showing_terminal
+            || has_custom_icon
+            || !matches!(self.selected_agent, Agent::NativeAgent);
+        let sidebar_toggle = IconButton::new("toggle-home-sidebar", IconName::RoomSidebar)
+            .icon_size(IconSize::Custom(rems_from_px(17_f32)))
+            .icon_color(Color::Custom(workspace::noah_palette::glyph()))
+            .tooltip(|_, cx| Tooltip::for_action("toggle sidebar", &ToggleWorkspaceSidebar, cx))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleWorkspaceSidebar), cx));
 
         let toolbar_content = {
             let new_thread_menu = PopoverMenu::new("new_thread_menu")
                 .trigger_with_tooltip(
-                    IconButton::new("new_thread_menu_btn", IconName::Plus)
-                        .icon_size(IconSize::Small),
+                    Button::new("new_thread_menu_btn", "new chat")
+                        .label_size(LabelSize::Custom(rems_from_px(13.35_f32)))
+                        .color(Color::Custom(workspace::noah_palette::heading()))
+                        .start_icon(
+                            Icon::new(IconName::Plus)
+                                .size(IconSize::XSmall)
+                                .color(Color::Custom(workspace::noah_palette::heading())),
+                        ),
                     {
                         move |_window, cx| {
                             Tooltip::for_action_in(
@@ -6416,8 +6408,9 @@ impl AgentPanel {
                         .min_w_0()
                         .overflow_hidden()
                         .gap(DynamicSpacing::Base04.rems(cx))
-                        .pl(DynamicSpacing::Base04.rems(cx))
-                        .child(selected_agent.into_any_element())
+                        .pl(px(7.5))
+                        .child(sidebar_toggle)
+                        .when(shows_agent_icon, |this| this.child(selected_agent))
                         .child(match empty_thread_title {
                             Some(title) => title,
                             None => self.render_title_view(window, cx),
@@ -6431,21 +6424,24 @@ impl AgentPanel {
                         .gap_1()
                         .children(sandbox_status)
                         .when(can_create_entries, |this| this.child(new_thread_menu))
-                        .child(auto_approve_button)
                         .child(full_screen_button)
                         .child(self.render_panel_options_menu(window, cx)),
                 )
                 .into_any_element()
         };
 
+        // The bar floats over the lotus with only a shadow of dark at the top,
+        // so the conversation reads as one card rather than a framed panel.
         h_flex()
             .id("agent-panel-toolbar")
-            .h(Tab::container_height(cx))
+            .h(px(64.))
             .flex_shrink_0()
             .max_w_full()
-            .bg(cx.theme().colors().tab_bar_background)
-            .border_b_1()
-            .border_color(cx.theme().colors().border)
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(gpui::rgba(0x08060375), 0.),
+                gpui::linear_color_stop(gpui::rgba(0x08060300), 1.),
+            ))
             .child(toolbar_content)
     }
 

@@ -4455,6 +4455,99 @@ impl ThreadView {
         )
     }
 
+    /// The greeting over an empty thread, with shortcuts to the things
+    /// people most often start with.
+    fn render_home_intro(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chip = |id: &'static str, label: &'static str, glyph: Option<IconName>| {
+            h_flex()
+                .id(id)
+                .h(px(30.))
+                .px(px(11.5))
+                .gap(px(6.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(workspace::noah_palette::chip_border())
+                .bg(workspace::noah_palette::glass())
+                .cursor_pointer()
+                .text_size(px(12.15))
+                .text_color(workspace::noah_palette::heading())
+                .hover(|style| {
+                    style
+                        .bg(workspace::noah_palette::hover_background())
+                        .text_color(workspace::noah_palette::hover_text())
+                })
+                .when_some(glyph, |this, glyph| {
+                    this.child(
+                        Icon::new(glyph)
+                            .size(IconSize::Custom(rems_from_px(14_f32)))
+                            .color(Color::Custom(workspace::noah_palette::glyph())),
+                    )
+                })
+                .child(label)
+        };
+
+        v_flex()
+            .w_full()
+            .items_center()
+            .pt(px(132.))
+            .gap(px(21.))
+            .child(
+                h_flex()
+                    .gap(px(12.))
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::RoomShepherd)
+                            .size(IconSize::Custom(rems_from_px(28_f32)))
+                            .color(Color::Custom(workspace::noah_palette::glyph())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(28.))
+                            .text_color(workspace::noah_palette::intro())
+                            .child("how can i help?"),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(9.))
+                    .child(
+                        chip("home-quiet-edit", "quiet edit", None)
+                            .tooltip(Tooltip::text("edit the file you have open, in place"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(zed_actions::assistant::InlineAssist::default()),
+                                    cx,
+                                )
+                            }),
+                    )
+                    .child(
+                        chip("home-create-image", "create image", None).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.message_editor.update(cx, |editor, cx| {
+                                    editor.insert_text("create an image of ", window, cx);
+                                });
+                                this.message_editor.focus_handle(cx).focus(window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        chip("home-create-note", "create note", Some(IconName::RoomTasks))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(zed_actions::ToggleNotes), cx)
+                            }),
+                    )
+                    .child(
+                        chip("home-sources", "sources", None)
+                            .tooltip(Tooltip::text("your project's files"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(workspace::EnterFilesRoom), cx)
+                            }),
+                    ),
+            )
+    }
+
     pub(crate) fn render_message_editor(
         &mut self,
         window: &mut Window,
@@ -4503,10 +4596,13 @@ impl ThreadView {
                     .when(fills_container, |this| this.h_full())
                     // The message box floats as one rounded card, the way the
                     // conversation does, rather than a strip across the panel.
-                    .px_3()
-                    .py_2()
+                    .px(px(16.))
+                    .pt(px(14.))
+                    .pb(px(11.))
                     .rounded(px(14.))
-                    .bg(cx.theme().colors().surface_background)
+                    .border_1()
+                    .border_color(workspace::noah_palette::glass_border())
+                    .bg(workspace::noah_palette::glass())
                     .shadow_md()
                     .flex_shrink_1()
                     .flex_grow_0()
@@ -13317,6 +13413,9 @@ impl Render for ThreadView {
                 } else {
                     this.children(self.render_held_up(cx))
                         .children(self.render_tour(cx))
+                        .when(!self.is_subagent(), |this| {
+                            this.child(self.render_home_intro(cx))
+                        })
                         .into_any()
                 }
             });

@@ -1,14 +1,15 @@
-use gpui::{Entity, StyledImage as _};
 use gpui::{
     Action, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Window,
     actions, div, px,
 };
+use gpui::{Entity, StyledImage as _};
 use settings::Settings as _;
 use ui::{
-    ContextMenu, IconButton, IconName, IconPosition, IconSize, PopoverMenu, Tooltip, prelude::*,
+    ButtonLike, ContextMenu, IconButton, IconName, IconPosition, IconSize, PopoverMenu, Tooltip,
+    prelude::*,
 };
 
-use crate::{QuietMode, Workspace};
+use crate::{QuietMode, Workspace, noah_palette};
 
 actions!(
     workspace,
@@ -89,19 +90,6 @@ impl Room {
             Room::Browser => "browser",
             Room::Mission => "mission control",
             Room::Device => "device",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Room::Write => IconName::Pencil,
-            Room::Shepherd => IconName::ZedAgent,
-            Room::Files => IconName::Folder,
-            Room::Changes => IconName::GitBranch,
-            Room::Terminal => IconName::Terminal,
-            Room::Browser => IconName::ToolWeb,
-            Room::Mission => IconName::ListTodo,
-            Room::Device => IconName::Lock,
         }
     }
 
@@ -200,8 +188,7 @@ fn open_studio(cx: &mut App) -> anyhow::Result<()> {
     std::fs::create_dir_all(&directory)?;
     let file = directory.join("index.html");
     std::fs::write(&file, include_bytes!("noah_studio.html"))?;
-    let url = url::Url::from_file_path(file)
-        .map_err(|_| anyhow::anyhow!("invalid studio path"))?;
+    let url = url::Url::from_file_path(file).map_err(|_| anyhow::anyhow!("invalid studio path"))?;
     cx.open_url(url.as_str());
     Ok(())
 }
@@ -211,9 +198,53 @@ fn open_studio(cx: &mut App) -> anyhow::Result<()> {
 fn settings_menu(window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
     let recording = noah_capture::is_recording(cx);
     let camera = noah_capture::camera_wanted(cx);
+    let quiet = crate::WorkspaceSettings::get_global(cx).quiet;
+    let pinned_sites = crate::rail_apps::apps(cx);
     ContextMenu::build(window, cx, move |menu, _window, cx| {
         let check_for_updates = cx.build_action("auto_update::Check", None).ok();
         let menu = menu
+            .header("rooms")
+            .action("git changes", Box::new(EnterChangesRoom))
+            .action("asherin.chat", Box::new(zed_actions::OpenAsherinChat))
+            .action("asherin.search", Box::new(zed_actions::OpenAsherinSearch))
+            .action("asherin.ledger", Box::new(zed_actions::OpenAsherinLedger))
+            .action("reading room", Box::new(zed_actions::OpenReadingRoom))
+            .entry("studio in your browser", None, |_window, cx| {
+                if let Err(error) = open_studio(cx) {
+                    log::error!("could not open studio: {error}");
+                }
+            })
+            .toggleable_entry(
+                "focus mode",
+                quiet == QuietMode::Focus,
+                IconPosition::Start,
+                Some(Box::new(zed_actions::ToggleFocusMode)),
+                |window, cx| window.dispatch_action(Box::new(zed_actions::ToggleFocusMode), cx),
+            )
+            .toggleable_entry(
+                "silent mode",
+                quiet == QuietMode::Silent,
+                IconPosition::Start,
+                Some(Box::new(zed_actions::ToggleSilentMode)),
+                |window, cx| window.dispatch_action(Box::new(zed_actions::ToggleSilentMode), cx),
+            );
+        let menu = if pinned_sites.is_empty() {
+            menu
+        } else {
+            pinned_sites
+                .iter()
+                .fold(menu.separator().header("pinned sites"), |menu, app| {
+                    let url = app.url.clone();
+                    menu.entry(app.name.clone(), None, move |window, cx| {
+                        window.dispatch_action(
+                            Box::new(zed_actions::OpenInBrowserRoom { url: url.clone() }),
+                            cx,
+                        );
+                    })
+                })
+        };
+        let menu = menu
+            .separator()
             .header("look")
             .action(
                 "appearance, theme and fonts",
@@ -540,7 +571,7 @@ impl Workspace {
         });
     }
 
-    pub(crate) fn render_room_rail(
+    pub fn render_room_rail(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -550,345 +581,130 @@ impl Workspace {
         // rail; silent mode keeps the rail but takes the dots off it.
         let focus = quiet == QuietMode::Focus;
         let silent = quiet == QuietMode::Silent;
-        let held = self.held_notification_count();
+        let notices_held = self.held_notification_count() > 0 && quiet != QuietMode::Off;
         let active_room = self.active_room(cx);
         let room_folder = self.noah_room_folder(cx);
         let in_noah_room = room_folder.is_some();
         let is_this_room =
             |folder: std::path::PathBuf| room_folder.as_deref() == Some(folder.as_path());
-        let chat_here = is_this_room(paths::chat_directory());
         let pages_here = is_this_room(paths::pages_directory());
-        let search_here = is_this_room(paths::search_directory());
         let board_here = is_this_room(paths::board_directory());
-        let ledger_here = is_this_room(paths::ledger_directory());
-        let reading_here = is_this_room(paths::reading_directory());
-        let colors = cx.theme().colors();
-        let status = cx.theme().status();
 
-        let controls = v_flex()
-            .id("room-rail")
-            .relative()
-            .size_full()
-            .items_center()
-            .overflow_y_scroll()
-            .p(px(6.))
-            .gap(px(5.))
-            .children(Room::ALL.into_iter().map(|room| {
+        let room_entry =
+            |room: Room, glyph: IconName, caption: &'static str, cx: &mut Context<Self>| {
                 let is_active = room == active_room
                     && (!in_noah_room
                         || matches!(room, Room::Browser | Room::Mission | Room::Device));
                 let badge = self.room_badge(room, window, cx);
-                // Only a decision waiting on the person earns the accent; work in
-                // progress and counts stay in the neutral mist.
-                let awaiting_approval = badge.as_deref() == Some(SHEPHERD_AWAITING_APPROVAL);
                 let label = noah_i18n::t(cx, room.label());
                 let tooltip_label: SharedString = match &badge {
                     Some(badge) => format!("{label} · {}", noah_i18n::t(cx, badge)).into(),
                     None => label.into(),
                 };
-                let caption = match room {
-                    Room::Write => "editor",
-                    Room::Files => "projects",
-                    Room::Mission => "tasks",
-                    Room::Changes => "git",
-                    _ => room.label(),
-                };
-                let color = if is_active { Color::Default } else { Color::Muted };
-                v_flex()
-                    .id(room.label())
-                    .relative()
-                    .w_full()
-                    .flex_none()
-                    .h(px(48.))
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(10.))
-                    .cursor_pointer()
-                    .hover(|this| this.bg(colors.element_hover))
-                    .when(is_active, |this| this.bg(colors.element_selected))
-                    .when_some(badge.filter(|_| !silent), |this, _| {
-                        this.child(ui::animation::fade_in(
-                            div()
-                                .absolute()
-                                .top(px(4.))
-                                .right(px(9.))
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(if awaiting_approval {
-                                    status.warning
-                                } else {
-                                    colors.text_muted
-                                }),
-                            (gpui::ElementId::from("room-badge"), room.label()),
-                        ))
-                    })
-                    .child(Icon::new(room.icon()).size(IconSize::Small).color(color))
-                    .child(Label::new(caption).size(LabelSize::XSmall).color(color))
+                rail_entry(
+                    room.label(),
+                    glyph,
+                    caption,
+                    is_active,
+                    badge.filter(|_| !silent),
+                )
                     .tooltip(move |_window, cx| {
                         Tooltip::for_action(tooltip_label.clone(), &*room.action(), cx)
                     })
                     .on_click(cx.listener(move |workspace, _, window, cx| {
                         workspace.enter_room(room, window, cx);
                     }))
-            }))
+            };
+
+        let action_entry = |id: &'static str,
+                            glyph: IconName,
+                            caption: &'static str,
+                            is_active: bool,
+                            tooltip: &'static str,
+                            action: Box<dyn Action>| {
+            let tooltip_action = action.boxed_clone();
+            rail_entry(id, glyph, caption, is_active, None)
+                .tooltip(move |_window, cx| Tooltip::for_action(tooltip, &*tooltip_action, cx))
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        };
+
+        let controls = v_flex()
+            .id("room-rail")
+            .relative()
+            .size_full()
+            .overflow_y_scroll()
+            .px(px(5.))
+            .py(px(6.))
+            .gap(px(2.))
+            .child(room_entry(Room::Write, IconName::RoomEditor, "editor", cx))
+            .child(room_entry(
+                Room::Shepherd,
+                IconName::RoomShepherd,
+                "shepherd",
+                cx,
+            ))
+            .child(room_entry(
+                Room::Files,
+                IconName::RoomProjects,
+                "projects",
+                cx,
+            ))
             .when(!focus, |this| {
-                this.child(
-                    v_flex()
-                        .id("noah-studio")
-                        .w_full()
-                        .flex_none()
-                        .h(px(48.))
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(10.))
-                        .cursor_pointer()
-                        .hover(|this| this.bg(colors.element_hover))
-                        .child(Icon::new(IconName::Plus).size(IconSize::Small).color(Color::Muted))
-                        .child(Label::new("studio").size(LabelSize::XSmall).color(Color::Muted))
-                        .tooltip(Tooltip::text("Open studio and plugins in your browser"))
-                        .on_click(|_, _, cx| {
-                            if let Err(error) = open_studio(cx) {
-                                log::error!("could not open studio: {error}");
-                            }
-                        }),
-                )
+                this.child(action_entry(
+                    "plugins",
+                    IconName::RoomPlugins,
+                    "plugins",
+                    false,
+                    "plugins",
+                    Box::new(zed_actions::Extensions::default()),
+                ))
             })
-            // Rooms, then shepherd's own apps, then your pinned sites: a line
-            // between the groups so twenty icons read as three short lists.
-            .child(rail_divider(colors.border_variant))
-            .children(crate::rail_apps::apps(cx).into_iter().filter(|_| !focus).enumerate().map(|(index, app)| {
-                let initial: SharedString = app
-                    .name
-                    .chars()
-                    .find(|character| character.is_alphanumeric())
-                    .map(|character| character.to_lowercase().to_string())
-                    .unwrap_or_else(|| "·".to_string())
-                    .into();
-                let open_url = app.url.clone();
-                let unpin_url = app.url.clone();
-                let tooltip: SharedString =
-                    format!("{} · right-click to unpin", app.name).into();
-                h_flex().w_full().justify_center().child(
-                    div()
-                        .id(("rail-app", index))
-                        .size(px(22.))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(colors.border_variant)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_xs()
-                        .text_color(colors.text_muted)
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(colors.text).border_color(colors.border))
-                        .child(initial)
-                        .tooltip(Tooltip::text(tooltip))
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(
-                                Box::new(zed_actions::OpenInBrowserRoom {
-                                    url: open_url.clone(),
-                                }),
-                                cx,
-                            );
-                        })
-                        .on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
-                            crate::rail_apps::unpin(&unpin_url, cx);
-                        }),
-                )
-            }))
-            .when(!focus, |this| this.child(rail_divider(colors.border_variant)))
-            .when(!focus, |this| this.child(
-                h_flex().w_full().justify_center().child(
-                    IconButton::new("asherin-chat", IconName::Chat)
-                        .icon_size(IconSize::Small)
-                        .icon_color(if chat_here { Color::Default } else { Color::Muted })
-                        .toggle_state(chat_here)
-                        .tooltip(|_window, cx| {
-                            Tooltip::for_action("asherin.chat", &zed_actions::OpenAsherinChat, cx)
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(zed_actions::OpenAsherinChat), cx)
-                        }),
-                ),
+            .child(room_entry(
+                Room::Terminal,
+                IconName::RoomTerminal,
+                "terminal",
+                cx,
             ))
-            .when(!focus, |this| this.child(
-                h_flex().w_full().justify_center().child(
-                    IconButton::new("asherin-pages", IconName::FileDoc)
-                        .icon_size(IconSize::Small)
-                        .icon_color(if pages_here { Color::Default } else { Color::Muted })
-                        .toggle_state(pages_here)
-                        .tooltip(|_window, cx| {
-                            Tooltip::for_action("asherin.pages", &zed_actions::OpenAsherinPages, cx)
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(zed_actions::OpenAsherinPages), cx)
-                        }),
-                ),
+            .child(room_entry(
+                Room::Browser,
+                IconName::RoomBrowser,
+                "browser",
+                cx,
             ))
-            .when(!focus, |this| this.child(
-                h_flex().w_full().justify_center().child(
-                    IconButton::new("asherin-search", IconName::MagnifyingGlass)
-                        .icon_size(IconSize::Small)
-                        .icon_color(if search_here { Color::Default } else { Color::Muted })
-                        .toggle_state(search_here)
-                        .tooltip(|_window, cx| {
-                            Tooltip::for_action("asherin.search", &zed_actions::OpenAsherinSearch, cx)
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(zed_actions::OpenAsherinSearch), cx)
-                        }),
-                ),
+            .child(room_entry(Room::Mission, IconName::RoomTasks, "tasks", cx))
+            .child(room_entry(Room::Device, IconName::RoomDevice, "device", cx))
+            .child(div().flex_1().min_h(px(12.)))
+            .when(!focus, |this| {
+                this.child(action_entry(
+                    "slides",
+                    IconName::RoomSlides,
+                    "slides",
+                    pages_here,
+                    "asherin.pages: documents, books and slideshows",
+                    Box::new(zed_actions::OpenAsherinPages),
+                ))
+                .child(action_entry(
+                    "board",
+                    IconName::RoomBoard,
+                    "board",
+                    board_here,
+                    "asherin.board",
+                    Box::new(zed_actions::OpenAsherinBoard),
+                ))
+            })
+            .child(action_entry(
+                "notepad",
+                IconName::RoomNotepad,
+                "notepad",
+                false,
+                "notes: a pad of your own, drag it anywhere",
+                Box::new(zed_actions::ToggleNotes),
             ))
-            .child(
-                h_flex().w_full().justify_center().child(
-                    IconButton::new("notes", IconName::Notepad)
-                        .icon_size(IconSize::Small)
-                        .icon_color(Color::Muted)
-                        .tooltip(|_window, cx| {
-                            Tooltip::for_action(
-                                "notes: a pad of your own, drag it anywhere",
-                                &zed_actions::ToggleNotes,
-                                cx,
-                            )
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(zed_actions::ToggleNotes), cx)
-                        }),
-                ),
-            )
-            .when(!focus, |this| this.child(
-                h_flex().w_full().justify_center().child(
-                    IconButton::new("asherin-board", IconName::Blocks)
-                        .icon_size(IconSize::Small)
-                        .icon_color(if board_here { Color::Default } else { Color::Muted })
-                        .toggle_state(board_here)
-                        .tooltip(|_window, cx| {
-                            Tooltip::for_action("asherin.board", &zed_actions::OpenAsherinBoard, cx)
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(zed_actions::OpenAsherinBoard), cx)
-                        }),
-                ),
-            ))
-            .when(!focus, |this| this.child(
-                h_flex().w_full().justify_center().child(
-                    IconButton::new("asherin-ledger", IconName::Hash)
-                        .icon_size(IconSize::Small)
-                        .icon_color(if ledger_here { Color::Default } else { Color::Muted })
-                        .toggle_state(ledger_here)
-                        .tooltip(|_window, cx| {
-                            Tooltip::for_action("asherin.ledger", &zed_actions::OpenAsherinLedger, cx)
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(zed_actions::OpenAsherinLedger), cx)
-                        }),
-                ),
-            ))
-            .when(!focus, |this| this.child(
-                h_flex().w_full().justify_center().child(
-                    IconButton::new("reading-room", IconName::Book)
-                        .icon_size(IconSize::Small)
-                        .icon_color(if reading_here { Color::Default } else { Color::Muted })
-                        .toggle_state(reading_here)
-                        .tooltip(|_window, cx| {
-                            Tooltip::for_action("reading room", &zed_actions::OpenReadingRoom, cx)
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(zed_actions::OpenReadingRoom), cx)
-                        }),
-                ),
-            ))
-            .child(div().flex_1())
-            .child(
-                v_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .pb_2()
-                    .child(
-                        h_flex()
-                            .relative()
-                            .w_full()
-                            .justify_center()
-                            .when(held > 0 && focus, |this| {
-                                this.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(4.))
-                                        .right(px(9.))
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .bg(colors.text_muted),
-                                )
-                            })
-                            .child(
-                                IconButton::new("focus-mode", IconName::Eye)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(if focus { Color::Default } else { Color::Muted })
-                                    .toggle_state(focus)
-                                    .tooltip(move |_window, cx| {
-                                        let label: SharedString = match (focus, held) {
-                                            (true, 0) => "focus mode is on: only the work. Click to leave it".into(),
-                                            (true, held) => format!(
-                                                "focus mode is on. {held} notice{} waiting; click to leave and read them",
-                                                if held == 1 { " is" } else { "s are" }
-                                            )
-                                            .into(),
-                                            (false, _) => "focus mode: hides the status line and the rail's extras and holds notices".into(),
-                                        };
-                                        Tooltip::for_action(label, &zed_actions::ToggleFocusMode, cx)
-                                    })
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(zed_actions::ToggleFocusMode), cx)
-                                    }),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .relative()
-                            .w_full()
-                            .justify_center()
-                            .when(held > 0 && silent, |this| {
-                                this.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(4.))
-                                        .right(px(9.))
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .bg(colors.text_muted),
-                                )
-                            })
-                            .child(
-                                IconButton::new("silent-mode", IconName::BellOff)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(if silent { Color::Default } else { Color::Muted })
-                                    .toggle_state(silent)
-                                    .tooltip(move |_window, cx| {
-                                        let label: SharedString = match (silent, held) {
-                                            (true, 0) => "silent mode is on: nothing interrupts. Click to leave it".into(),
-                                            (true, held) => format!(
-                                                "silent mode is on. {held} notice{} waiting; click to leave and read them",
-                                                if held == 1 { " is" } else { "s are" }
-                                            )
-                                            .into(),
-                                            (false, _) => "silent mode: no popups, badges or sounds; what needs an answer waits in mission control".into(),
-                                        };
-                                        Tooltip::for_action(label, &zed_actions::ToggleSilentMode, cx)
-                                    })
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(zed_actions::ToggleSilentMode), cx)
-                                    }),
-                            ),
-                    ),
-            )
-            // Screenshot, recording and the camera live in the settings menu and
-            // on ctrl-shift-8/9; the rail shows recording only while it runs, so
-            // stopping stays one click.
+            // Recording shows on the rail only while it runs, so stopping
+            // stays one click; starting it lives in the settings menu.
             .when_some(noah_capture::recording_elapsed(cx), |this, elapsed| {
                 this.child(
-                    div().pb_2().child(
+                    h_flex().w_full().justify_center().py_1().child(
                         IconButton::new("screen-recording", IconName::Stop)
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Error)
@@ -909,47 +725,158 @@ impl Workspace {
                 )
             })
             .child(
-                div().pb_3().child(
-                    PopoverMenu::new("settings-menu")
-                        .trigger_with_tooltip(
-                            IconButton::new("settings", IconName::Settings)
-                                .icon_size(IconSize::Small)
-                                .icon_color(Color::Muted),
-                            Tooltip::text(noah_i18n::t(cx, "settings")),
-                        )
-                        .anchor(gpui::Anchor::BottomLeft)
-                        .menu(|window, cx| Some(settings_menu(window, cx))),
-                ),
+                PopoverMenu::new("settings-menu")
+                    .full_width(true)
+                    .trigger_with_tooltip(
+                        ButtonLike::new("settings")
+                            .full_width()
+                            .height(px(49.).into())
+                            .child(
+                                v_flex()
+                                    .relative()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .text_color(noah_palette::rail_settings_text())
+                                    .child(
+                                        Icon::new(IconName::RoomSettings)
+                                            .size(IconSize::Custom(rems_from_px(17_f32)))
+                                            .color(Color::Custom(
+                                                noah_palette::rail_settings_text(),
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .line_height(px(16.))
+                                            .child("settings"),
+                                    )
+                                    // Focus and silent mode live in this menu, so
+                                    // notices they hold are flagged here.
+                                    .when(notices_held, |this| {
+                                        this.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .right(px(13.))
+                                                .size(px(6.))
+                                                .rounded_full()
+                                                .bg(noah_palette::rail_text()),
+                                        )
+                                    }),
+                            ),
+                        Tooltip::text(if notices_held {
+                            noah_i18n::t(cx, "settings · notices are waiting")
+                        } else {
+                            noah_i18n::t(cx, "settings")
+                        }),
+                    )
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .menu(|window, cx| Some(settings_menu(window, cx))),
             );
+
+        // The photo shows through a dark veil that lifts around the lotus,
+        // low on the rail, and closes again at the foot.
+        let veil = |top: f32, height: f32, from: f32, to: f32| {
+            div()
+                .absolute()
+                .left_0()
+                .w_full()
+                .top(gpui::relative(top))
+                .h(gpui::relative(height))
+                .bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(noah_palette::window().opacity(from), 0.),
+                    gpui::linear_color_stop(noah_palette::window().opacity(to), 1.),
+                ))
+        };
 
         div()
             .flex_none()
-            .w(px(100.))
+            .w(px(90.))
             .h_full()
-            .p(px(10.))
+            .pl(px(10.))
+            .py(px(10.))
+            .bg(noah_palette::window())
             .child(
                 div()
                     .relative()
                     .size_full()
                     .rounded(px(16.))
                     .overflow_hidden()
-                    .bg(colors.background)
-                    .shadow_md()
+                    .bg(noah_palette::rail_card())
                     .child(
                         gpui::img("images/noah/lotus.webp")
                             .absolute()
                             .inset_0()
                             .size_full()
-                            .object_fit(gpui::ObjectFit::Cover)
-                            .opacity(0.52),
+                            .object_fit(gpui::ObjectFit::Cover),
                     )
+                    .child(veil(0., 0.52, 0.4, 0.65))
+                    .child(veil(0.52, 0.2, 0.65, 0.275))
+                    .child(veil(0.72, 0.28, 0.275, 0.75))
                     .child(controls),
             )
     }
 }
 
-fn rail_divider(color: gpui::Hsla) -> impl IntoElement {
-    div().w(px(18.)).h(px(1.)).my_0p5().bg(color)
+fn rail_entry(
+    id: &'static str,
+    glyph: IconName,
+    caption: &'static str,
+    is_active: bool,
+    badge: Option<String>,
+) -> gpui::Stateful<Div> {
+    let (text, background) = if is_active {
+        (
+            noah_palette::selected_text(),
+            Some(noah_palette::selected_background()),
+        )
+    } else {
+        (noah_palette::rail_text(), None)
+    };
+    // Only a decision waiting on the person earns the accent; work in
+    // progress stays in the neutral mist.
+    let awaiting_approval = badge.as_deref() == Some(SHEPHERD_AWAITING_APPROVAL);
+    v_flex()
+        .id(id)
+        .relative()
+        .w_full()
+        .flex_none()
+        .h(px(49.))
+        .items_center()
+        .justify_center()
+        .gap(px(2.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .text_color(text)
+        .when_some(background, |this, background| this.bg(background))
+        .hover(|style| {
+            style
+                .bg(noah_palette::hover_background())
+                .text_color(noah_palette::hover_text())
+        })
+        .when(badge.is_some(), |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top(px(5.))
+                    .right(px(13.))
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(if awaiting_approval {
+                        noah_palette::selected_text()
+                    } else {
+                        noah_palette::rail_text()
+                    }),
+            )
+        })
+        .child(
+            Icon::new(glyph)
+                .size(IconSize::Custom(rems_from_px(17_f32)))
+                .color(Color::Custom(text)),
+        )
+        .child(div().text_size(px(12.)).line_height(px(16.)).child(caption))
 }
 
 impl Workspace {
