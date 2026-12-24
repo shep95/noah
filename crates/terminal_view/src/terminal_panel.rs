@@ -1212,6 +1212,22 @@ impl TerminalPanel {
     }
 
     /// Returns all non-empty terminal selections from all terminal views in all panes.
+    /// The last lines the terminal in front printed, for handing a failed
+    /// command's output to shepherd.
+    pub fn active_terminal_output(&self, line_count: usize, cx: &App) -> Option<String> {
+        let terminal_view = self
+            .active_pane
+            .read(cx)
+            .active_item()?
+            .downcast::<crate::TerminalView>()?;
+        let lines = terminal_view
+            .read(cx)
+            .terminal()
+            .read(cx)
+            .last_n_non_empty_lines(line_count);
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     pub fn terminal_selections(&self, cx: &App) -> Vec<String> {
         self.center
             .panes()

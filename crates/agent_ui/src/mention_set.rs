@@ -395,6 +395,9 @@ impl MentionSet {
             .read(cx)
             .project_path_for_absolute_path(&abs_path, cx)
         else {
+            if abs_path.starts_with(paths::home_dir().join(".noah")) {
+                return confirm_mention_for_room_file(abs_path, cx);
+            }
             return Task::ready(Err(anyhow!(
                 "project path not found for file mention {abs_path:?}"
             )));
@@ -1518,4 +1521,30 @@ async fn fetch_url_content(http_client: Arc<HttpClientWithUrl>, url: String) -> 
             ))
         }
     }
+}
+
+/// A file one of noah's rooms keeps outside the project, such as the
+/// notepad or the board, read straight from disk. The device room's
+/// warnings are worked out afresh each time they're mentioned.
+fn confirm_mention_for_room_file(
+    abs_path: PathBuf,
+    cx: &mut Context<MentionSet>,
+) -> Task<Result<Mention>> {
+    cx.background_spawn(async move {
+        let content = if abs_path == crate::completion_provider::device_warnings_path() {
+            let report = agent::device_report();
+            if let Some(directory) = abs_path.parent() {
+                std::fs::create_dir_all(directory)?;
+            }
+            std::fs::write(&abs_path, &report)?;
+            report
+        } else {
+            std::fs::read_to_string(&abs_path)
+                .map_err(|error| anyhow!("couldn't read {}: {error}", abs_path.display()))?
+        };
+        Ok(Mention::Text {
+            content,
+            tracked_buffers: Vec::new(),
+        })
+    })
 }

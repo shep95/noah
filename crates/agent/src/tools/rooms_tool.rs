@@ -679,6 +679,16 @@ impl AgentTool for DeviceTool {
     }
 }
 
+/// Everything the device room checks, security first, as text for the
+/// model. Runs system commands, so call it off the main thread.
+pub fn device_report() -> String {
+    let security = describe_checks(&noah_device::checks::run_security_checks());
+    let health = describe_checks(&noah_device::health::findings(
+        &noah_device::health::snapshot(),
+    ));
+    format!("# this computer\n\n## security\n\n{security}\n\n## health\n\n{health}\n")
+}
+
 fn describe_checks(checks: &[Check]) -> String {
     if checks.is_empty() {
         return "nothing to report".to_string();

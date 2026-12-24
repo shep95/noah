@@ -76,6 +76,15 @@ struct Frame {
     viewport_height: f32,
 }
 
+impl BrowserPanel {
+    /// The web page the room is showing, if it is one: not noah's own start
+    /// page or a previewed file.
+    pub fn current_web_page(&self) -> Option<&str> {
+        let url = self.current_url.trim();
+        (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
+    }
+}
+
 pub struct BrowserPanel {
     focus_handle: FocusHandle,
     address: Entity<Editor>,

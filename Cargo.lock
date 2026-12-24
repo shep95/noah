@@ -503,6 +503,7 @@ dependencies = [
  "action_log",
  "agent",
  "agent-client-protocol",
+ "agent_browser",
  "agent_servers",
  "agent_settings",
  "agent_skills",

@@ -299,6 +299,99 @@ pub(crate) enum Match {
     Skill(AvailableSkill),
     Entry(EntryMatch),
     BranchDiff(BranchDiffMatch),
+    Room(RoomMatch),
+}
+
+/// What one of noah's rooms holds, offered as context from any room.
+#[derive(Debug, Clone)]
+pub struct RoomMatch {
+    /// What the person types after `@` to find it.
+    keyword: &'static str,
+    label: SharedString,
+    /// The name the mention shows in the message once picked.
+    crease: SharedString,
+    mention: RoomMention,
+    score: f64,
+}
+
+#[derive(Debug, Clone)]
+enum RoomMention {
+    Uri(MentionUri),
+    TerminalOutput(String),
+}
+
+/// Where the device room's warnings are written when they're mentioned.
+pub(crate) fn device_warnings_path() -> PathBuf {
+    paths::home_dir()
+        .join(".noah")
+        .join("device")
+        .join("warnings.md")
+}
+
+/// The rooms that have something to offer right now: the notepad, the
+/// board, the page in the browser, the terminal's last output and this
+/// computer's checks.
+fn room_matches(workspace: &Entity<Workspace>, cx: &App) -> Vec<RoomMatch> {
+    let room = |keyword, label: String, crease: &str, mention| RoomMatch {
+        keyword,
+        label: label.into(),
+        crease: SharedString::new(crease),
+        mention,
+        score: 1.,
+    };
+    let mut rooms = Vec::new();
+    let notes = paths::notes_file();
+    if std::fs::metadata(&notes).is_ok_and(|metadata| metadata.len() > 0) {
+        rooms.push(room(
+            "notes",
+            "your notes".to_string(),
+            "notes",
+            RoomMention::Uri(MentionUri::File { abs_path: notes }),
+        ));
+    }
+    let board = paths::board_directory().join("board.json");
+    if board.is_file() {
+        rooms.push(room(
+            "board",
+            "what's on the board".to_string(),
+            "board",
+            RoomMention::Uri(MentionUri::File { abs_path: board }),
+        ));
+    }
+    let workspace = workspace.read(cx);
+    if let Some(url) = workspace
+        .panel::<agent_browser::BrowserPanel>(cx)
+        .and_then(|panel| panel.read(cx).current_web_page().map(str::to_string))
+        .and_then(|url| url::Url::parse(&url).ok())
+    {
+        let host = url.host_str().unwrap_or("page").to_string();
+        rooms.push(room(
+            "page",
+            format!("the browser's page · {host}"),
+            &host,
+            RoomMention::Uri(MentionUri::Fetch { url }),
+        ));
+    }
+    if let Some(output) = workspace
+        .panel::<TerminalPanel>(cx)
+        .and_then(|panel| panel.read(cx).active_terminal_output(40, cx))
+    {
+        rooms.push(room(
+            "terminal",
+            "the terminal's last output".to_string(),
+            "terminal",
+            RoomMention::TerminalOutput(output),
+        ));
+    }
+    rooms.push(room(
+        "device",
+        "this computer's security and health".to_string(),
+        "device",
+        RoomMention::Uri(MentionUri::File {
+            abs_path: device_warnings_path(),
+        }),
+    ));
+    rooms
 }
 
 #[derive(Debug, Clone)]
@@ -317,6 +410,7 @@ impl Match {
             Match::Skill(_) => 1.,
             Match::Fetch(_) => 1.,
             Match::BranchDiff(_) => 1.,
+            Match::Room(room) => room.score,
         }
     }
 }
@@ -817,6 +911,58 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
         })
     }
 
+    fn completion_for_room(
+        room: RoomMatch,
+        source_range: Range<Anchor>,
+        source: Arc<T>,
+        editor: WeakEntity<Editor>,
+        mention_set: WeakEntity<MentionSet>,
+        workspace: Entity<Workspace>,
+        cx: &mut App,
+    ) -> Completion {
+        let label = CodeLabel::plain(room.label.to_string(), None);
+        let (new_text, icon_path, confirm) = match room.mention {
+            RoomMention::Uri(uri) => {
+                let new_text = format!("{} ", uri.as_link());
+                let icon_path = uri.icon_path(cx);
+                let confirm = confirm_completion_callback(
+                    room.crease,
+                    source_range.start,
+                    new_text.len() - 1,
+                    uri,
+                    source,
+                    editor,
+                    mention_set,
+                    workspace,
+                );
+                (new_text, icon_path, confirm)
+            }
+            RoomMention::TerminalOutput(output) => {
+                let (new_text, confirm) = completion_text_for_terminal_selections(
+                    source_range.clone(),
+                    editor,
+                    mention_set,
+                    vec![output],
+                );
+                (new_text, IconName::Terminal.path().into(), confirm)
+            }
+        };
+        Completion {
+            replace_range: source_range,
+            new_text,
+            label,
+            documentation: None,
+            source: project::CompletionSource::Custom,
+            icon_path: Some(icon_path),
+            icon_color: None,
+            match_start: None,
+            snippet_deduplication_key: None,
+            insert_text_mode: None,
+            confirm: Some(confirm),
+            group: None,
+        }
+    }
+
     pub(crate) fn completion_for_action(
         action: PromptContextAction,
         source_range: Range<Anchor>,
@@ -1181,8 +1327,10 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
                     None
                 };
 
+                let rooms = room_matches(&workspace, cx);
                 cx.spawn(async move |_cx| {
                     let mut matches = recent_task.await;
+                    matches.extend(rooms.into_iter().map(Match::Room));
                     matches.extend(entries);
 
                     if let Some(branch_diff_task) = branch_diff_task {
@@ -1200,6 +1348,12 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
                 let search_files_task =
                     search_files(query.clone(), cancellation_flag, &workspace, cx);
 
+                let rooms = room_matches(&workspace, cx);
+                let room_candidates = rooms
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, room)| StringMatchCandidate::new(ix, room.keyword))
+                    .collect::<Vec<_>>();
                 let entries = self.available_context_picker_entries(&workspace, cx);
                 let entry_candidates = entries
                     .iter()
@@ -1239,6 +1393,22 @@ impl<T: PromptCompletionProviderDelegate> PromptCompletionProvider<T> {
                             entry: entries[mat.candidate_id],
                             mat: Some(mat),
                         })
+                    }));
+
+                    let room_matches = fuzzy::match_strings(
+                        &room_candidates,
+                        &query,
+                        false,
+                        true,
+                        room_candidates.len(),
+                        &Arc::new(AtomicBool::default()),
+                        cx.background_executor().clone(),
+                    )
+                    .await;
+                    matches.extend(room_matches.into_iter().filter_map(|mat| {
+                        let mut room = rooms.get(mat.candidate_id)?.clone();
+                        room.score = mat.score;
+                        Some(Match::Room(room))
                     }));
 
                     if let Some(branch_diff_task) = branch_diff_task {
@@ -1732,8 +1902,9 @@ impl<T: PromptCompletionProviderDelegate> CompletionProvider for PromptCompletio
                                 is_recent: true, ..
                             })
                             | Match::RecentThread(_) => 0,
-                            Match::Entry(_) | Match::BranchDiff(_) => 1,
-                            _ => 2,
+                            Match::Room(_) => 1,
+                            Match::Entry(_) | Match::BranchDiff(_) => 2,
+                            _ => 3,
                         });
                     }
 
@@ -1748,6 +1919,10 @@ impl<T: PromptCompletionProviderDelegate> CompletionProvider for PromptCompletio
                                         })
                                         | Match::RecentThread(_) => Some(CompletionGroup {
                                             key: "recent".into(),
+                                            label: None,
+                                        }),
+                                        Match::Room(_) => Some(CompletionGroup {
+                                            key: "rooms".into(),
                                             label: None,
                                         }),
                                         Match::Entry(_) | Match::BranchDiff(_) => {
@@ -1859,6 +2034,15 @@ impl<T: PromptCompletionProviderDelegate> CompletionProvider for PromptCompletio
                                             cx,
                                         )
                                     }
+                                    Match::Room(room) => Some(Self::completion_for_room(
+                                        room,
+                                        source_range.clone(),
+                                        source.clone(),
+                                        editor.clone(),
+                                        mention_set.clone(),
+                                        workspace.clone(),
+                                        cx,
+                                    )),
                                     Match::BranchDiff(branch_diff) => {
                                         Some(Self::build_branch_diff_completion(
                                             branch_diff.base_ref,
