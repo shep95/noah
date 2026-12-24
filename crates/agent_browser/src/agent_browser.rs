@@ -506,7 +506,20 @@ impl PageStyle {
         let wallpaper = self
             .wallpaper
             .as_ref()
-            .and_then(|path| url::Url::from_file_path(path).ok())
+            .and_then(|path| {
+                let mut url = url::Url::from_file_path(path).ok()?;
+                // The browser caches the picture by its address, so a new
+                // wallpaper saved under the same name needs a new address
+                // to show.
+                if let Some(changed) = std::fs::metadata(path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                {
+                    url.set_query(Some(&format!("changed={}", changed.as_secs())));
+                }
+                Some(url)
+            })
             .map(|url| {
                 format!(
                     "body::before{{content:\"\";position:fixed;inset:0;background:url(\"{url}\") center/cover no-repeat;opacity:{opacity};z-index:-1}}",
@@ -585,17 +598,19 @@ pub fn write_start_page(style: &PageStyle) -> Result<String> {
 }
 
 /// The bundled wallpaper only exists inside noah's assets, so it's copied out
-/// once for pages in the browser to show.
+/// for pages in the browser to show.
 fn bundled_wallpaper(cx: &App) -> Option<PathBuf> {
     let path = paths::data_dir().join("browser").join("wallpaper.jpg");
-    if path.is_file() {
-        return Some(path);
-    }
     let bytes = cx
         .asset_source()
         .load("images/noah/wallpaper.jpg")
         .log_err()
         .flatten()?;
+    // The copy is compared rather than kept once written, so a new bundled
+    // wallpaper replaces the one an older noah left behind.
+    if std::fs::read(&path).is_ok_and(|existing| existing == bytes.as_ref()) {
+        return Some(path);
+    }
     std::fs::create_dir_all(path.parent()?).log_err()?;
     std::fs::write(&path, bytes).log_err()?;
     Some(path)
