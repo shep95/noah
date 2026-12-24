@@ -1288,7 +1288,12 @@ impl ThreadMetadataStore {
         } else {
             Some(thread_ref.session_id().clone())
         };
-        let title = thread_ref.title();
+        // A thread opened from the list has no title until it finishes
+        // loading, and saving that empty title would erase the stored one.
+        let title = thread_ref
+            .title()
+            .filter(|title| !title.is_empty())
+            .or_else(|| existing_thread.and_then(|t| t.title.clone()));
         let title_override = existing_thread.and_then(|t| t.title_override.clone());
 
         let updated_at = Utc::now();

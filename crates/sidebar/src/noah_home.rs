@@ -101,6 +101,10 @@ impl NoahHome {
     }
 
     fn open_thread(&self, metadata: &ThreadMetadata, window: &mut Window, cx: &mut App) {
+        if metadata.folder_paths().paths().len() == 1 {
+            agent_ui::open_thread_in_its_room(metadata.clone(), cx).detach_and_log_err(cx);
+            return;
+        }
         let Some(panel) = self.agent_panel(window, cx) else {
             return;
         };
@@ -139,6 +143,29 @@ impl NoahHome {
             threads.truncate(RECENT_LIMIT);
         }
         threads
+    }
+
+    /// Which room a thread was started in, for the tag on its row: a talk
+    /// room by its name, a code project by its folder's name.
+    fn room_name(thread: &ThreadMetadata) -> Option<SharedString> {
+        let paths = thread.folder_paths().paths();
+        let [folder] = paths else {
+            return None;
+        };
+        let rooms = [
+            (paths::chat_directory(), "chat"),
+            (paths::pages_directory(), "pages"),
+            (paths::search_directory(), "search"),
+            (paths::board_directory(), "board"),
+            (paths::ledger_directory(), "ledger"),
+            (paths::reading_directory(), "reading"),
+        ];
+        if let Some((_, name)) = rooms.iter().find(|(directory, _)| directory == folder) {
+            return Some(SharedString::new_static(name));
+        }
+        folder
+            .file_name()
+            .map(|name| SharedString::from(name.to_string_lossy().to_string()))
     }
 
     fn row(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
@@ -249,58 +276,72 @@ impl Render for NoahHome {
             ("home-pin-zophiel", "zophiel"),
         ];
 
-        let list = v_flex()
-            .id("noah-home-list")
-            .w(px(LIST_WIDTH))
-            .h_full()
-            .flex_none()
-            .overflow_y_scroll()
-            .pt(px(16.5))
-            .px(px(11.7))
-            .pb(px(7.5))
-            .child(
-                div()
-                    .px(px(11.))
-                    .pt(px(6.))
-                    .pb(px(23.))
-                    .text_size(px(23.25))
-                    .text_color(noah_palette::title())
-                    .child("noah"),
-            )
-            .child(self.render_search(cx))
-            .when(!searching, |this| {
-                this.child(Self::section("pinned"))
-                    .children(pins.into_iter().map(|(id, agent)| {
-                        Self::row(id, agent).on_click(move |_, window, cx| {
-                            window.dispatch_action(
-                                Box::new(zed_actions::OpenAsherinChatAgent {
-                                    agent: agent.to_string(),
-                                }),
-                                cx,
+        let list =
+            v_flex()
+                .id("noah-home-list")
+                .w(px(LIST_WIDTH))
+                .h_full()
+                .flex_none()
+                .overflow_y_scroll()
+                .pt(px(16.5))
+                .px(px(11.7))
+                .pb(px(7.5))
+                .child(
+                    div()
+                        .px(px(11.))
+                        .pt(px(6.))
+                        .pb(px(23.))
+                        .text_size(px(23.25))
+                        .text_color(noah_palette::title())
+                        .child("noah"),
+                )
+                .child(self.render_search(cx))
+                .when(!searching, |this| {
+                    this.child(Self::section("pinned"))
+                        .children(pins.into_iter().map(|(id, agent)| {
+                            Self::row(id, agent).on_click(move |_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(zed_actions::OpenAsherinChatAgent {
+                                        agent: agent.to_string(),
+                                    }),
+                                    cx,
+                                )
+                            })
+                        }))
+                })
+                .child(Self::section(if searching { "threads" } else { "recents" }))
+                .when(threads.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .px(px(12.75))
+                            .text_size(px(13.))
+                            .text_color(noah_palette::section())
+                            .child(if searching {
+                                "no threads match"
+                            } else {
+                                "no threads yet"
+                            }),
+                    )
+                })
+                .children(threads.into_iter().enumerate().map(|(index, thread)| {
+                    let title = thread.display_title();
+                    let room = Self::room_name(&thread);
+                    Self::row(("home-thread", index), title)
+                        .gap_2()
+                        .when_some(room, |row, room| {
+                            row.child(
+                                div()
+                                    .ml_auto()
+                                    .flex_none()
+                                    .text_size(px(11.85))
+                                    .text_color(noah_palette::section())
+                                    .child(room),
                             )
                         })
-                    }))
-            })
-            .child(Self::section(if searching { "threads" } else { "recents" }))
-            .when(threads.is_empty(), |this| {
-                this.child(
-                    div()
-                        .px(px(12.75))
-                        .text_size(px(13.))
-                        .text_color(noah_palette::section())
-                        .child(if searching {
-                            "no threads match"
-                        } else {
-                            "no threads yet"
-                        }),
-                )
-            })
-            .children(threads.into_iter().enumerate().map(|(index, thread)| {
-                let title = thread.display_title();
-                Self::row(("home-thread", index), title).on_click(
-                    cx.listener(move |this, _, window, cx| this.open_thread(&thread, window, cx)),
-                )
-            }));
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_thread(&thread, window, cx)
+                        }))
+                }));
 
         h_flex()
             .id("noah-home")

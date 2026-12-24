@@ -923,6 +923,47 @@ async fn with_project_panel<R: 'static>(
     anyhow::bail!("shepherd's panel didn't open in {}", root.display())
 }
 
+/// Opens a thread in the room or project it was started in, bringing that
+/// workspace forward first, so a chat thread opens in asherin.chat and a
+/// code thread in its project rather than in whichever room is in front.
+pub fn open_thread_in_its_room(
+    metadata: crate::thread_metadata_store::ThreadMetadata,
+    cx: &mut App,
+) -> Task<anyhow::Result<()>> {
+    let Some(folder) = metadata
+        .folder_paths()
+        .paths()
+        .first()
+        .filter(|_| metadata.folder_paths().paths().len() == 1)
+        .cloned()
+    else {
+        return Task::ready(Err(anyhow::anyhow!(
+            "this thread doesn't belong to one folder"
+        )));
+    };
+    cx.spawn(async move |cx| {
+        with_project_panel(
+            folder,
+            move |_workspace, panel, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.load_agent_thread(
+                        crate::Agent::from(metadata.agent_id.clone()),
+                        metadata.thread_id,
+                        Some(metadata.folder_paths().clone()),
+                        metadata.title.clone(),
+                        true,
+                        crate::AgentThreadSource::Sidebar,
+                        window,
+                        cx,
+                    );
+                });
+            },
+            cx,
+        )
+        .await
+    })
+}
+
 /// The window holding `workspace`.
 pub(crate) fn window_for_workspace(
     workspace: &Entity<Workspace>,
