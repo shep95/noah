@@ -392,6 +392,20 @@ pub fn month_spend(cx: &mut App) -> f64 {
     }
 }
 
+/// Keeps asherin.ledger's statement of the month's ai spend current, so the
+/// money room has it without being asked.
+fn write_ledger_statement(
+    spend_log: &std::path::Path,
+    ledger_directory: &std::path::Path,
+    month: &str,
+) -> anyhow::Result<()> {
+    let directory = ledger_directory.join("ai-spend");
+    std::fs::create_dir_all(&directory)?;
+    let statement = noah_trust::cost::month_statement(&noah_trust::cost::read(spend_log), month);
+    std::fs::write(directory.join(format!("{month}.md")), statement)?;
+    Ok(())
+}
+
 /// Dollars spent on each provider this month, by provider id.
 pub fn month_spend_by_provider(cx: &mut App) -> HashMap<String, f64> {
     let month = current_month();
@@ -454,6 +468,14 @@ pub fn record_spend(
     cx.background_spawn(async move {
         if let Err(error) = noah_trust::cost::record(&spend_log_path(), &spend) {
             log::error!("couldn't record spend: {error:#}");
+            return;
+        }
+        if let Err(error) = write_ledger_statement(
+            &spend_log_path(),
+            &paths::ledger_directory(),
+            &current_month(),
+        ) {
+            log::error!("couldn't write the month's ai spend into the ledger: {error:#}");
         }
     })
     .detach();
@@ -1330,6 +1352,29 @@ impl ToolGate {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_paid_reply_refreshes_the_ledger_statement() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let spend_log = folder.path().join("spend.jsonl");
+        let ledger = folder.path().join("ledger");
+        let spend = |usd: f64| noah_trust::cost::Spend {
+            time: "2026-12-03T10:00:00+00:00".to_string(),
+            provider: "anthropic".to_string(),
+            model: "sonnet".to_string(),
+            input_tokens: 1000,
+            output_tokens: 100,
+            usd,
+            thread: None,
+        };
+        noah_trust::cost::record(&spend_log, &spend(0.25))?;
+        super::write_ledger_statement(&spend_log, &ledger, "2026-12")?;
+        noah_trust::cost::record(&spend_log, &spend(0.5))?;
+        super::write_ledger_statement(&spend_log, &ledger, "2026-12")?;
+        let statement = std::fs::read_to_string(ledger.join("ai-spend").join("2026-12.md"))?;
+        assert!(statement.contains("**total: $0.75**"), "{statement}");
+        Ok(())
+    }
+
     use super::*;
 
     fn gate(tool_name: &str, input: &str, file: &str, taint: bool) -> ToolGate {

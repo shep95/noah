@@ -7,6 +7,7 @@ this folder is asherin.ledger, the person's money room. it holds what noah alrea
 read these; never invent a figure.
 
 - **ai spend**: `spend.jsonl` in noah's data folder (on linux `~/.local/share/noah/spend.jsonl`, on macos `~/Library/Application Support/noah/spend.jsonl`, on windows `%LOCALAPPDATA%\noah\spend.jsonl`). one json object per line: `time`, `provider`, `model`, `input_tokens`, `output_tokens`, `usd`.
+- **ai spend statements**: `ai-spend/2026-12.md` and so on, here. noah writes these itself from `spend.jsonl` after every paid reply: providers and models with requests, tokens and cost, then each day. they repeat the log's figures, so count one or the other, never both.
 - **receipts**: files the person drops into `receipts/` here (pdf, image, email saved as `.eml` or text). read the store, date, total and currency off each one. if a receipt can't be read, list it under "couldn't read" with its file name.
 - **subscriptions**: `subscriptions.json` here, a list the person and shepherd keep: `[{"name": "…", "amount": 9.99, "currency": "USD", "every": "month", "next": "2026-11-01", "cancel": "https://…"}]`. add one when a receipt shows a repeating charge, and say so.
 

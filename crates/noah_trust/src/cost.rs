@@ -206,9 +206,128 @@ pub fn format_usd(amount: f64) -> String {
     }
 }
 
+/// Dollars spent on each day named (`2026-12-03`), in the same order.
+pub fn daily_totals(entries: &[Spend], days: &[String]) -> Vec<f64> {
+    days.iter()
+        .map(|day| {
+            entries
+                .iter()
+                .filter(|entry| entry.time.starts_with(day.as_str()))
+                .map(|entry| entry.usd)
+                .sum()
+        })
+        .collect()
+}
+
+/// A month's ai spend as a statement for asherin.ledger: every provider and
+/// model with its requests, tokens and cost, then the total and each day.
+pub fn month_statement(entries: &[Spend], month: &str) -> String {
+    let in_month: Vec<&Spend> = entries
+        .iter()
+        .filter(|entry| entry.time.starts_with(month))
+        .collect();
+    let mut by_model: Vec<((String, String), (u64, u64, u64, f64))> = Vec::new();
+    for entry in &in_month {
+        let key = (entry.provider.clone(), entry.model.clone());
+        match by_model.iter_mut().find(|(existing, _)| *existing == key) {
+            Some((_, (requests, input, output, usd))) => {
+                *requests += 1;
+                *input += entry.input_tokens;
+                *output += entry.output_tokens;
+                *usd += entry.usd;
+            }
+            None => by_model.push((key, (1, entry.input_tokens, entry.output_tokens, entry.usd))),
+        }
+    }
+    by_model.sort_by(|a, b| b.1.3.total_cmp(&a.1.3));
+    let mut days: Vec<(String, f64)> = Vec::new();
+    for entry in &in_month {
+        let day = entry.time.get(..10).unwrap_or(&entry.time).to_string();
+        match days.iter_mut().find(|(existing, _)| *existing == day) {
+            Some((_, usd)) => *usd += entry.usd,
+            None => days.push((day, entry.usd)),
+        }
+    }
+    days.sort_by(|a, b| a.0.cmp(&b.0));
+    let total: f64 = in_month.iter().map(|entry| entry.usd).sum();
+
+    let mut text = format!("# ai spend · {month}\n\n");
+    text.push_str(
+        "written by noah from its spend log after every paid reply. it repeats the figures in \
+         `spend.jsonl`, so count one or the other, never both.\n\n",
+    );
+    if in_month.is_empty() {
+        text.push_str("nothing spent on paid models this month.\n");
+        return text;
+    }
+    text.push_str("| provider | model | requests | input tokens | output tokens | cost |\n");
+    text.push_str("|---|---|---:|---:|---:|---:|\n");
+    for ((provider, model), (requests, input, output, usd)) in &by_model {
+        text.push_str(&format!(
+            "| {provider} | {model} | {requests} | {input} | {output} | {} |\n",
+            format_usd(*usd)
+        ));
+    }
+    text.push_str(&format!(
+        "\n**total: {}**\n\n## by day\n\n",
+        format_usd(total)
+    ));
+    text.push_str("| day | cost |\n|---|---:|\n");
+    for (day, usd) in &days {
+        text.push_str(&format!("| {day} | {} |\n", format_usd(*usd)));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spend(time: &str, provider: &str, model: &str, usd: f64) -> Spend {
+        Spend {
+            time: time.to_string(),
+            provider: provider.to_string(),
+            model: model.to_string(),
+            input_tokens: 1000,
+            output_tokens: 100,
+            usd,
+            thread: None,
+        }
+    }
+
+    #[test]
+    fn days_are_totalled_in_order() {
+        let entries = vec![
+            spend("2026-12-03T10:00:00+00:00", "anthropic", "sonnet", 0.25),
+            spend("2026-12-03T18:00:00+00:00", "openai", "gpt", 0.5),
+            spend("2026-12-05T09:00:00+00:00", "openai", "gpt", 1.0),
+        ];
+        let days = ["2026-12-03", "2026-12-04", "2026-12-05"].map(String::from);
+        assert_eq!(daily_totals(&entries, &days), vec![0.75, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn statements_cover_one_month_by_model_and_day() {
+        let entries = vec![
+            spend("2026-11-30T10:00:00+00:00", "openai", "gpt", 9.0),
+            spend("2026-12-01T10:00:00+00:00", "anthropic", "sonnet", 0.25),
+            spend("2026-12-02T10:00:00+00:00", "anthropic", "sonnet", 0.25),
+            spend("2026-12-02T11:00:00+00:00", "openai", "gpt", 1.0),
+        ];
+        let statement = month_statement(&entries, "2026-12");
+        assert!(
+            statement.contains("| openai | gpt | 1 | 1000 | 100 | $1.00 |"),
+            "{statement}"
+        );
+        assert!(
+            statement.contains("| anthropic | sonnet | 2 | 2000 | 200 | $0.50 |"),
+            "{statement}"
+        );
+        assert!(statement.contains("**total: $1.50**"), "{statement}");
+        assert!(statement.contains("| 2026-12-02 | $1.25 |"), "{statement}");
+        assert!(!statement.contains("$9.00"), "{statement}");
+        assert!(month_statement(&[], "2026-12").contains("nothing spent"));
+    }
 
     #[test]
     fn estimates_and_budgets() {

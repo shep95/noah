@@ -192,6 +192,8 @@ struct Snapshot {
     calibration: Option<calibration::Calibration>,
     rules_findings: Option<usize>,
     month_by_model: Vec<(String, f64)>,
+    /// Each of the last 30 days, oldest first, with what it cost.
+    daily_spend: Vec<(String, f64)>,
     /// The project as time: edits, evidence and commits, newest first.
     timeline: Vec<noah_trust::timeline::Moment>,
 }
@@ -778,9 +780,13 @@ impl MissionControlPanel {
                 Color::Error,
             ),
         };
+        let has_daily_spend = self.snapshot.daily_spend.iter().any(|(_, usd)| *usd > 0.0);
         v_flex()
             .child(Self::render_section_title("spend", None))
             .child(Label::new(summary).size(LabelSize::Small).color(color))
+            .when(has_daily_spend, |this| {
+                this.child(self.render_spend_chart(cx))
+            })
             .children(self.snapshot.month_by_model.iter().take(5).map(|(model, usd)| {
                 Label::new(format!("{model}: {}", cost::format_usd(*usd)))
                     .size(LabelSize::XSmall)
@@ -788,6 +794,50 @@ impl MissionControlPanel {
             }))
             .child(
                 Label::new("prices come from the provider; local models are free and never counted")
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+    }
+
+    /// One bar per day for the last 30 days, so a costly day stands out.
+    fn render_spend_chart(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        const CHART_HEIGHT: f32 = 40.;
+        let daily = &self.snapshot.daily_spend;
+        let highest = daily.iter().map(|(_, usd)| *usd).fold(0.0, f64::max);
+        let colors = cx.theme().colors();
+        let (spent_color, empty_color) = (colors.text_accent, colors.border_variant);
+        let busiest_day = daily
+            .iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(day, usd)| format!("{day}, {}", cost::format_usd(*usd)))
+            .unwrap_or_default();
+        v_flex()
+            .py_1()
+            .gap_1()
+            .child(
+                h_flex()
+                    .h(px(CHART_HEIGHT))
+                    .items_end()
+                    .gap(px(2.))
+                    .children(daily.iter().enumerate().map(|(index, (day, usd))| {
+                        // Days with any spend keep a visible sliver, so a cheap
+                        // day isn't mistaken for a free one.
+                        let height = if *usd > 0.0 && highest > 0.0 {
+                            ((usd / highest) as f32 * CHART_HEIGHT).max(3.)
+                        } else {
+                            1.
+                        };
+                        div()
+                            .id(("spend-day", index))
+                            .w(px(7.))
+                            .h(px(height))
+                            .rounded_t(px(1.))
+                            .bg(if *usd > 0.0 { spent_color } else { empty_color })
+                            .tooltip(Tooltip::text(format!("{day}: {}", cost::format_usd(*usd))))
+                    })),
+            )
+            .child(
+                Label::new(format!("last 30 days · most on {busiest_day}"))
                     .size(LabelSize::XSmall)
                     .color(Color::Muted),
             )
@@ -1178,8 +1228,20 @@ async fn load_snapshot(root: Option<PathBuf>, cx: &mut AsyncApp) -> Snapshot {
             );
         }
         let month = chrono::Local::now().format("%Y-%m").to_string();
+        let spend_entries = cost::read(&agent::trust::spend_log_path());
+        let today = chrono::Local::now().date_naive();
+        let days: Vec<String> = (0..30)
+            .rev()
+            .map(|days_ago| {
+                (today - chrono::Duration::days(days_ago))
+                    .format("%Y-%m-%d")
+                    .to_string()
+            })
+            .collect();
+        let totals = cost::daily_totals(&spend_entries, &days);
+        snapshot.daily_spend = days.into_iter().zip(totals).collect();
         let mut by_model: std::collections::BTreeMap<String, f64> = Default::default();
-        for entry in cost::read(&agent::trust::spend_log_path()) {
+        for entry in spend_entries {
             if entry.time.starts_with(&month) {
                 *by_model.entry(entry.model).or_insert(0.0) += entry.usd;
             }
