@@ -869,7 +869,7 @@ impl BrowserPanel {
             .child(Label::new(noah_i18n::t(cx, "browser")).color(Color::Muted))
             .child(
                 Label::new(if missing_binary {
-                    "agent-browser isn't installed with this copy of noah."
+                    crate::MISSING_BINARY
                 } else if connecting {
                     noah_i18n::t(cx, "starting the browser…")
                 } else {

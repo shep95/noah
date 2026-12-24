@@ -209,6 +209,9 @@ Follow the upstream Zed development docs for your platform (the toolchain is ide
 Quick start once the toolchain is set up:
 
 ```sh
+# Once: the browser room's agent-browser, which installers include
+script/setup-agent-browser
+
 # Run the editor (debug)
 cargo run -p zed
 

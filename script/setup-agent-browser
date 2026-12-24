@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Gives a build from source the browser room installed copies have: fetches
+# the pinned, checksum-verified agent-browser and puts it next to the debug
+# and release builds of noah, where noah looks for it. Run it once; it
+# survives rebuilds, but not `cargo clean`.
+#
+# Usage: script/setup-agent-browser
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) platform="linux-x64"; binary="agent-browser" ;;
+    Linux-aarch64 | Linux-arm64) platform="linux-arm64"; binary="agent-browser" ;;
+    Darwin-x86_64) platform="darwin-x64"; binary="agent-browser" ;;
+    Darwin-arm64) platform="darwin-arm64"; binary="agent-browser" ;;
+    MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64) platform="win32-x64"; binary="agent-browser.exe" ;;
+    *) echo "agent-browser has no build for $(uname -s) $(uname -m)" >&2; exit 1 ;;
+esac
+
+target="${CARGO_TARGET_DIR:-target}"
+for profile in debug release; do
+    script/fetch-agent-browser "$platform" "$target/$profile/$binary"
+done

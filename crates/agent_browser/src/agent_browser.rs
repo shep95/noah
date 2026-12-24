@@ -116,10 +116,7 @@ impl AgentBrowser {
 }
 
 async fn run_command(arguments: Vec<String>) -> Result<String> {
-    let binary = find_binary().context(
-        "agent-browser was not found. It ships inside noah's installers; \
-         reinstall noah, or put agent-browser on your PATH.",
-    )?;
+    let binary = find_binary().context(MISSING_BINARY)?;
     let mut command = util::command::new_command(&binary);
     command.arg("--session").arg(SESSION).args(&arguments);
     // A profile that outlives the session keeps the browser's cache, cookies
@@ -281,7 +278,7 @@ pub fn doctor() -> Vec<String> {
     match find_binary() {
         Some(path) => lines.push(format!("agent-browser: {}", path.display())),
         None => lines.push(
-            "agent-browser: not found next to noah or on the PATH; reinstall noah".to_string(),
+            format!("agent-browser: not found next to noah or on the PATH. {MISSING_BINARY}"),
         ),
     }
     match std::env::var_os("AGENT_BROWSER_EXECUTABLE_PATH").map(PathBuf::from).or_else(find_browser) {
@@ -336,6 +333,16 @@ fn explain_failure(message: &str) -> String {
 
 /// Where agent-browser lives: next to noah (Windows), in `libexec` (Linux),
 /// in `Resources` (macOS), or on the PATH.
+/// What to do when agent-browser is missing. A build from source never had
+/// it, so reinstalling would be the wrong advice there.
+pub const MISSING_BINARY: &str = if cfg!(debug_assertions) {
+    "agent-browser isn't next to this build of noah. Run script/setup-agent-browser in \
+     noah's source folder to add it."
+} else {
+    "agent-browser ships inside noah's installers; reinstall noah, or put agent-browser on \
+     your PATH."
+};
+
 pub fn find_binary() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("NOAH_AGENT_BROWSER") {
         return Some(PathBuf::from(path));
