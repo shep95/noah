@@ -494,6 +494,11 @@ impl Workspace {
                     self.zoomed = Some(panel.to_any().downgrade());
                     self.zoomed_position = Some(dock.read(cx).position());
                     cx.emit(crate::Event::ZoomChanged);
+                    // The zoomed panel is drawn in a new place next frame;
+                    // focusing it before then leaves the message box
+                    // without the cursor.
+                    let focus_handle = panel.activation_focus_handle(cx);
+                    window.defer(cx, move |window, cx| focus_handle.focus(window, cx));
                 }
                 panel.panel_focus_handle(cx).focus(window, cx);
             }
