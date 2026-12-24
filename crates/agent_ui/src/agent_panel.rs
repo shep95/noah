@@ -5738,7 +5738,9 @@ impl AgentPanel {
             .min_w_0()
             .max_w_full()
             .overflow_x_hidden()
-            .child(content)
+            // The title gives way so the note on where messages went stays
+            // whole.
+            .child(div().flex_1().min_w_0().overflow_x_hidden().child(content))
             .when(self.should_show_title_edit(window, cx), |this| {
                 this.when(opaque_window, |this| this.child(gradient_overlay))
                     .child(
@@ -5755,7 +5757,69 @@ impl AgentPanel {
                             ),
                     )
             })
+            // Last, so the title's fade doesn't cover it.
+            .children(self.render_chat_destination(cx))
             .into_any()
+    }
+
+    /// Names the providers this chat has sent its messages to, with where
+    /// each keeps them, so a glance at the header answers "where did my
+    /// words go?".
+    fn render_chat_destination(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let VisibleSurface::AgentThread(conversation_view) = self.visible_surface() else {
+            return None;
+        };
+        let thread = conversation_view.read(cx).as_native_thread(cx)?;
+        let thread = thread.read(cx);
+        let used = thread.models_used();
+        if used.is_empty() {
+            return None;
+        }
+        let mut providers = Vec::<String>::new();
+        for model in used {
+            let name = model.provider_name().0.to_string();
+            if !providers.contains(&name) {
+                providers.push(name);
+            }
+        }
+        // The header is narrow: the latest provider by name, the rest counted.
+        let label = match providers.as_slice() {
+            [] => return None,
+            [only] => format!("via {only}"),
+            [.., latest] => format!("via {latest} +{}", providers.len() - 1),
+        };
+        let describe = |model: &Arc<dyn language_model::LanguageModel>| {
+            let provider = model.provider_name().0;
+            let place = match language_models::provider_facts::data_destination(&provider) {
+                Some(destination) => format!("{}: {}", destination.place, destination.data),
+                None => "see its terms for where prompts are kept".to_string(),
+            };
+            format!("{provider} · {}: {place}.", model.name().0)
+        };
+        let mut details = used.iter().map(describe).collect::<Vec<_>>();
+        if let Some(summarizer) = thread.summarization_model()
+            && !used
+                .iter()
+                .any(|model| model.provider_id() == summarizer.provider_id())
+        {
+            details.push(format!("Titles are written by {}", describe(summarizer)));
+        }
+        let details = details.join("\n");
+        Some(
+            div()
+                .id("chat-destination")
+                .flex_none()
+                .pl_2()
+                .child(
+                    Label::new(label)
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                )
+                .tooltip(move |_window, cx| {
+                    Tooltip::with_meta("Where this chat's messages went", None, details.clone(), cx)
+                })
+                .into_any_element(),
+        )
     }
 
     fn show_no_thread_summary_model_toast(workspace: Entity<Workspace>, cx: &mut App) {

@@ -1308,6 +1308,9 @@ pub struct Thread {
     pub(crate) templates: Arc<Templates>,
     model: ThreadModel,
     summarization_model: Option<Arc<dyn LanguageModel>>,
+    /// Models this chat has sent its messages to since noah started, oldest
+    /// first, so the chat can say where its words went.
+    models_used: Vec<Arc<dyn LanguageModel>>,
     thinking_enabled: bool,
     thinking_effort: Option<String>,
     speed: Option<Speed>,
@@ -1452,6 +1455,7 @@ impl Thread {
             templates,
             model,
             summarization_model: None,
+            models_used: Vec::new(),
             thinking_enabled: enable_thinking,
             speed,
             thinking_effort,
@@ -1832,6 +1836,7 @@ impl Thread {
             templates,
             model,
             summarization_model: None,
+            models_used: Vec::new(),
             thinking_enabled: db_thread.thinking_enabled,
             thinking_effort: db_thread.thinking_effort,
             speed: db_thread.speed,
@@ -2058,6 +2063,22 @@ impl Thread {
         }
 
         cx.notify()
+    }
+
+    /// Models this chat has sent its messages to since noah started.
+    pub fn models_used(&self) -> &[Arc<dyn LanguageModel>] {
+        &self.models_used
+    }
+
+    fn note_model_used(&mut self, model: &Arc<dyn LanguageModel>, cx: &mut Context<Self>) {
+        let known = self
+            .models_used
+            .iter()
+            .any(|used| used.provider_id() == model.provider_id() && used.id() == model.id());
+        if !known {
+            self.models_used.push(model.clone());
+            cx.notify();
+        }
     }
 
     pub fn summarization_model(&self) -> Option<&Arc<dyn LanguageModel>> {
@@ -2996,6 +3017,7 @@ impl Thread {
                     .or_else(|| this.model().cloned())
                     .ok_or_else(|| anyhow!(NoModelConfiguredError))?;
                 crate::trust::check_thread_budget(model.as_ref(), &this.id.to_string(), cx)?;
+                this.note_model_used(&model, cx);
                 this.refresh_turn_tools(cx);
                 let request = this.build_completion_request(intent, cx)?;
                 this.current_request_token_usage = TokenUsage::default();
