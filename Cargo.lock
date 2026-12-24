@@ -512,6 +512,7 @@ dependencies = [
  "asherin_chat",
  "async-channel 2.5.0",
  "audio",
+ "auto_update",
  "base64 0.22.1",
  "buffer_diff",
  "chrono",

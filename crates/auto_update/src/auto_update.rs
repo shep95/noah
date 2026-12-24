@@ -132,8 +132,22 @@ pub enum AutoUpdateEvent {
     UpToDate,
 }
 
+/// What the last look for a new release found, for the places in noah that
+/// show whether updates are healthy.
+#[derive(Clone, Debug)]
+pub struct ReleaseCheck {
+    pub checked_at: std::time::SystemTime,
+    /// The newest signed release the check read, when it got that far.
+    pub latest: Option<String>,
+    /// Why the check failed, when it did.
+    pub problem: Option<String>,
+}
+
 pub struct AutoUpdater {
     status: AutoUpdateStatus,
+    last_check: Option<ReleaseCheck>,
+    /// The release the check in progress has read so far.
+    latest_seen: Option<String>,
     current_version: Version,
     client: Arc<Client>,
     pending_poll: Option<Task<Option<()>>>,
@@ -379,6 +393,8 @@ impl AutoUpdater {
             update_check_type: UpdateCheckType::Automatic,
             _wake_subscription: wake_subscription,
             dismissed_status: None,
+            last_check: None,
+            latest_seen: None,
             installed_build: noah_release::installed_build(),
             downloaded_build: None,
         }
@@ -437,10 +453,16 @@ impl AutoUpdater {
 
         cx.notify();
 
+        self.latest_seen = None;
         self.pending_poll = Some(cx.spawn(async move |this, cx| {
             let result = Self::update(this.upgrade()?, cx).await;
             this.update(cx, |this, cx| {
                 this.pending_poll = None;
+                this.last_check = Some(ReleaseCheck {
+                    checked_at: std::time::SystemTime::now(),
+                    latest: this.latest_seen.take(),
+                    problem: result.as_ref().err().map(|error| format!("{error:#}")),
+                });
                 if let Err(error) = result {
                     let needs_manual_update = error.downcast_ref::<ManualUpdateNeeded>().is_some();
                     this.status = match check_type {
@@ -472,6 +494,10 @@ impl AutoUpdater {
 
     pub fn current_version(&self) -> Version {
         self.current_version.clone()
+    }
+
+    pub fn last_check(&self) -> Option<&ReleaseCheck> {
+        self.last_check.as_ref()
     }
 
     pub fn status(&self) -> AutoUpdateStatus {
@@ -671,6 +697,9 @@ impl AutoUpdater {
             Some(key) => manifest.verify_signature_with(&key)?,
             None => manifest.verify_signature()?,
         }
+        this.update(cx, |this, _| {
+            this.latest_seen = Some(manifest.version.clone())
+        });
         if !noah_release::is_newer(manifest.build, installed_build, downloaded_build) {
             this.update(cx, |this, cx| {
                 this.status = match previous_status {

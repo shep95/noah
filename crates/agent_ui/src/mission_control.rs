@@ -135,6 +135,80 @@ fn device_warning_key(check: &noah_device::checks::Check) -> String {
     format!("{}:{:?}", check.id, check.status)
 }
 
+/// The ledger at a glance: what the person's subscriptions cost a month,
+/// which is due next, and how many receipts came in this month.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct LedgerVitals {
+    /// Per currency, sorted by currency.
+    subscriptions_per_month: Vec<(String, f64)>,
+    next_due: Option<(String, String)>,
+    receipts_this_month: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct LedgerSubscription {
+    name: String,
+    amount: f64,
+    #[serde(default = "default_currency")]
+    currency: String,
+    #[serde(default)]
+    every: String,
+    #[serde(default)]
+    next: Option<String>,
+}
+
+fn default_currency() -> String {
+    "USD".to_string()
+}
+
+/// What a charge repeating `every` costs in an average month.
+fn monthly_cost(amount: f64, every: &str) -> f64 {
+    match every.trim().to_lowercase().as_str() {
+        "year" | "yearly" | "annual" | "annually" => amount / 12.0,
+        "quarter" | "quarterly" => amount / 3.0,
+        "week" | "weekly" => amount * 52.0 / 12.0,
+        _ => amount,
+    }
+}
+
+fn ledger_vitals(directory: &Path, today: chrono::NaiveDate) -> LedgerVitals {
+    let mut vitals = LedgerVitals::default();
+    let subscriptions: Vec<LedgerSubscription> =
+        std::fs::read_to_string(directory.join("subscriptions.json"))
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).log_err())
+            .unwrap_or_default();
+    let mut per_currency = std::collections::BTreeMap::<String, f64>::new();
+    for subscription in &subscriptions {
+        *per_currency
+            .entry(subscription.currency.clone())
+            .or_default() += monthly_cost(subscription.amount, &subscription.every);
+    }
+    vitals.subscriptions_per_month = per_currency.into_iter().collect();
+    let today_text = today.format("%Y-%m-%d").to_string();
+    vitals.next_due = subscriptions
+        .iter()
+        .filter_map(|subscription| {
+            let next = subscription.next.as_ref()?;
+            (next.as_str() >= today_text.as_str())
+                .then(|| (next.clone(), subscription.name.clone()))
+        })
+        .min()
+        .map(|(date, name)| (name, date));
+    let month_start = chrono::Datelike::with_day(&today, 1).unwrap_or(today);
+    vitals.receipts_this_month = std::fs::read_dir(directory.join("receipts"))
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok()?.metadata().ok()?.modified().ok())
+                .filter(|modified| {
+                    chrono::DateTime::<chrono::Local>::from(*modified).date_naive() >= month_start
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    vitals
+}
+
 fn device_warnings() -> Vec<noah_device::checks::Check> {
     let mut checks = noah_device::checks::run_security_checks();
     checks.extend(noah_device::health::findings(
@@ -236,6 +310,7 @@ struct Snapshot {
     daily_spend: Vec<(String, f64)>,
     /// The project as time: edits, evidence and commits, newest first.
     timeline: Vec<noah_trust::timeline::Moment>,
+    ledger: LedgerVitals,
 }
 
 pub struct MissionControlPanel {
@@ -387,7 +462,11 @@ impl MissionControlPanel {
         }
         let root = self.project_root(cx);
         self.refreshing = Some(cx.spawn(async move |this, cx| {
-            let snapshot = load_snapshot(root, cx).await;
+            let mut snapshot = load_snapshot(root, cx).await;
+            let today = chrono::Local::now().date_naive();
+            snapshot.ledger = cx
+                .background_spawn(async move { ledger_vitals(&paths::ledger_directory(), today) })
+                .await;
             this.update(cx, |this, cx| {
                 this.snapshot = snapshot;
                 this.refreshing = None;
@@ -694,6 +773,141 @@ impl MissionControlPanel {
                         )
                     })
             }))
+    }
+
+    /// One line each for this computer, the ledger and noah's own release,
+    /// so the room shows everything that might need the person, not only
+    /// shepherd's work.
+    fn render_vitals(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (problems, warnings) =
+            self.device_warnings
+                .iter()
+                .fold((0, 0), |(bad, warn), check| {
+                    if check.status == noah_device::checks::Status::Bad {
+                        (bad + 1, warn)
+                    } else {
+                        (bad, warn + 1)
+                    }
+                });
+        let device = if self.device_checked_at.is_none()
+            || (self.device_check.is_some() && self.device_warnings.is_empty())
+        {
+            ("checking…".to_string(), Color::Muted)
+        } else if problems + warnings == 0 {
+            (
+                "every check noah can run passes".to_string(),
+                Color::Success,
+            )
+        } else {
+            let mut parts = Vec::new();
+            if problems > 0 {
+                parts.push(format!(
+                    "{problems} problem{}",
+                    if problems == 1 { "" } else { "s" }
+                ));
+            }
+            if warnings > 0 {
+                parts.push(format!(
+                    "{warnings} warning{}",
+                    if warnings == 1 { "" } else { "s" }
+                ));
+            }
+            (
+                parts.join(", "),
+                if problems > 0 {
+                    Color::Error
+                } else {
+                    Color::Warning
+                },
+            )
+        };
+
+        let ledger = &self.snapshot.ledger;
+        let ai_this_month: f64 = self
+            .snapshot
+            .month_by_model
+            .iter()
+            .map(|(_, usd)| usd)
+            .sum();
+        let mut ledger_parts = Vec::new();
+        if ai_this_month > 0.0 {
+            ledger_parts.push(format!(
+                "ai {} this month",
+                noah_trust::cost::format_usd(ai_this_month)
+            ));
+        }
+        for (currency, amount) in &ledger.subscriptions_per_month {
+            ledger_parts.push(format!("subscriptions {amount:.2} {currency}/month"));
+        }
+        if let Some((name, date)) = &ledger.next_due {
+            ledger_parts.push(format!("next: {name} on {date}"));
+        }
+        if ledger.receipts_this_month > 0 {
+            ledger_parts.push(format!(
+                "{} receipt{} this month",
+                ledger.receipts_this_month,
+                if ledger.receipts_this_month == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ));
+        }
+        let ledger_line = if ledger_parts.is_empty() {
+            "nothing in the ledger yet".to_string()
+        } else {
+            ledger_parts.join(" · ")
+        };
+
+        let release = release_line(cx);
+
+        let row = |id: &'static str,
+                   name: &'static str,
+                   (line, color): (String, Color),
+                   button: Option<(&'static str, Box<dyn Action>)>| {
+            h_flex()
+                .py_1()
+                .gap_2()
+                .child(Indicator::dot().color(color))
+                .child(Label::new(name).size(LabelSize::Small).color(Color::Muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Label::new(line).size(LabelSize::Small).truncate()),
+                )
+                .when_some(button, |this, (label, action)| {
+                    this.child(
+                        Button::new(id, label)
+                            .style(ButtonStyle::Subtle)
+                            .label_size(LabelSize::Small)
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(action.boxed_clone(), cx)
+                            }),
+                    )
+                })
+        };
+        v_flex()
+            .child(Self::render_section_title("vitals", None))
+            .child(row(
+                "vital-device",
+                "this computer",
+                device,
+                Some(("look", Box::new(workspace::EnterDeviceRoom))),
+            ))
+            .child(row(
+                "vital-ledger",
+                "ledger",
+                (ledger_line, Color::Muted),
+                Some(("open", Box::new(zed_actions::OpenAsherinLedger))),
+            ))
+            .child(row(
+                "vital-release",
+                "release",
+                release,
+                checks_for_releases(cx)
+                    .then(|| ("check", Box::new(auto_update::Check) as Box<dyn Action>)),
+            ))
     }
 
     fn render_decisions(&self, fleet: &[FleetRow], cx: &mut Context<Self>) -> impl IntoElement {
@@ -1669,6 +1883,8 @@ impl Render for MissionControlPanel {
             })
             .child(self.render_decisions(&fleet, cx))
             .child(Divider::horizontal())
+            .child(self.render_vitals(cx))
+            .child(Divider::horizontal())
             .child(self.render_fleet(&fleet, cx))
             .child(Divider::horizontal())
             .child(self.render_evidence(cx))
@@ -1736,5 +1952,124 @@ impl Panel for MissionControlPanel {
 
     fn activation_priority(&self) -> u32 {
         9
+    }
+}
+
+/// What noah's own updates are doing, from the updater's last look.
+/// Whether this copy looks for new releases at all: builds from source
+/// don't.
+fn checks_for_releases(cx: &App) -> bool {
+    release_channel::ReleaseChannel::try_global(cx)
+        .is_some_and(|channel| channel.poll_for_updates())
+}
+
+fn release_line(cx: &mut App) -> (String, Color) {
+    let Some(updater) = auto_update::AutoUpdater::get(cx) else {
+        return (
+            "this copy doesn't check for updates".to_string(),
+            Color::Muted,
+        );
+    };
+    let checks = checks_for_releases(cx);
+    let updater = updater.read(cx);
+    let full_version = updater.current_version();
+    let version = format!(
+        "{}.{}.{}",
+        full_version.major, full_version.minor, full_version.patch
+    );
+    if !checks {
+        return (
+            format!("noah {version}, built from source, so it doesn't update itself"),
+            Color::Muted,
+        );
+    }
+    match updater.status() {
+        auto_update::AutoUpdateStatus::Checking => (
+            format!("noah {version} · looking for a new release…"),
+            Color::Muted,
+        ),
+        auto_update::AutoUpdateStatus::Downloading { version: next, .. }
+        | auto_update::AutoUpdateStatus::Installing { version: next } => {
+            (format!("getting noah {next}…"), Color::Accent)
+        }
+        auto_update::AutoUpdateStatus::Updated { version: next } => (
+            format!("noah {next} is ready: restart to use it"),
+            Color::Accent,
+        ),
+        auto_update::AutoUpdateStatus::Errored { error } => {
+            (format!("couldn't update: {error}"), Color::Error)
+        }
+        auto_update::AutoUpdateStatus::Idle => match updater.last_check() {
+            None => (
+                format!("noah {version} · not checked this session"),
+                Color::Muted,
+            ),
+            Some(check) => {
+                let ago = check
+                    .checked_at
+                    .elapsed()
+                    .map(|elapsed| elapsed.as_secs() / 60)
+                    .unwrap_or(0);
+                let when = if ago == 0 {
+                    "just now".to_string()
+                } else {
+                    format!("{ago} min ago")
+                };
+                match (&check.problem, &check.latest) {
+                    (Some(problem), _) => (
+                        format!("checked {when}, couldn't tell: {problem}"),
+                        Color::Warning,
+                    ),
+                    (None, Some(latest)) => (
+                        format!("noah {version} · newest release is {latest} · checked {when}"),
+                        Color::Success,
+                    ),
+                    (None, None) => (format!("noah {version} · checked {when}"), Color::Success),
+                }
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod vitals_tests {
+    use super::*;
+
+    #[test]
+    fn subscriptions_are_counted_per_month() {
+        assert_eq!(monthly_cost(120.0, "year"), 10.0);
+        assert_eq!(monthly_cost(9.99, "month"), 9.99);
+        assert_eq!(monthly_cost(30.0, "quarterly"), 10.0);
+        assert_eq!(monthly_cost(3.0, "week"), 13.0);
+    }
+
+    #[test]
+    fn reads_the_ledger_folder() {
+        let directory =
+            std::env::temp_dir().join(format!("noah-ledger-vitals-{}", std::process::id()));
+        std::fs::create_dir_all(directory.join("receipts")).expect("receipts folder");
+        std::fs::write(
+            directory.join("subscriptions.json"),
+            r#"[{"name": "music", "amount": 10, "currency": "USD", "every": "month", "next": "2026-12-30"},
+                {"name": "cloud", "amount": 24, "currency": "USD", "every": "year", "next": "2026-12-26"},
+                {"name": "old", "amount": 5, "currency": "EUR", "every": "month", "next": "2026-11-01"}]"#,
+        )
+        .expect("subscriptions");
+        std::fs::write(directory.join("receipts").join("store.txt"), "total 4.00")
+            .expect("receipt");
+        let today = chrono::Local::now().date_naive();
+        let vitals = ledger_vitals(
+            &directory,
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 24).unwrap_or(today),
+        );
+        std::fs::remove_dir_all(&directory).log_err();
+        assert_eq!(
+            vitals.subscriptions_per_month,
+            vec![("EUR".to_string(), 5.0), ("USD".to_string(), 12.0)]
+        );
+        assert_eq!(
+            vitals.next_due,
+            Some(("cloud".to_string(), "2026-12-26".to_string()))
+        );
     }
 }
