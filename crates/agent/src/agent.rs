@@ -595,6 +595,12 @@ fn project_skill_files_from_worktree(worktree: &Worktree) -> Vec<ProjectSkillFil
 }
 
 impl NativeAgent {
+    /// Tells model pickers to show a model that was set on a thread without
+    /// them, such as a fallback after a provider failed.
+    pub fn notify_model_selection_changed(&mut self) {
+        self.models.notify_model_selection_changed();
+    }
+
     pub fn new(
         thread_store: Entity<ThreadStore>,
         templates: Arc<Templates>,

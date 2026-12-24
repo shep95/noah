@@ -12456,7 +12456,13 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> Callout {
         let can_resume = show_retry && self.thread.read(cx).can_retry(cx);
-        let show_actions = can_resume || show_copy;
+        let other_model = self
+            .thread_error
+            .as_ref()
+            .is_some_and(Self::another_model_could_help)
+            .then(|| self.another_connected_model(cx))
+            .flatten();
+        let show_actions = can_resume || show_copy || other_model.is_some();
 
         Callout::new()
             .severity(Severity::Error)
@@ -12467,6 +12473,9 @@ impl ThreadView {
                 callout.actions_slot(
                     h_flex()
                         .gap_0p5()
+                        .when_some(other_model, |this, model| {
+                            this.child(self.try_another_model_button(model, cx))
+                        })
                         .when(can_resume, |this| this.child(self.retry_button(cx)))
                         .when(show_copy, |this| {
                             this.child(self.create_copy_button(message.clone()))
@@ -12474,6 +12483,75 @@ impl ThreadView {
                 )
             })
             .dismiss_action(self.dismiss_error_button(cx))
+    }
+
+    /// Failures that are about the provider rather than the conversation, so
+    /// a model from another provider would likely get through.
+    fn another_model_could_help(error: &ThreadError) -> bool {
+        matches!(
+            error,
+            ThreadError::RateLimitExceeded { .. }
+                | ThreadError::ServerOverloaded { .. }
+                | ThreadError::StreamError { .. }
+                | ThreadError::AuthenticationFailed { .. }
+                | ThreadError::NoCredentials { .. }
+                | ThreadError::PermissionDenied { .. }
+                | ThreadError::ProviderRejection { .. }
+                | ThreadError::ApiError { .. }
+        )
+    }
+
+    /// A connected model from a provider other than the one that just
+    /// failed: the model shepherd normally uses if it is elsewhere, otherwise
+    /// the first other provider's own pick.
+    fn another_connected_model(&self, cx: &App) -> Option<Arc<dyn LanguageModel>> {
+        let thread = self.as_native_thread(cx)?;
+        let failed_provider = thread.read(cx).model()?.provider_id();
+        let registry = LanguageModelRegistry::read_global(cx);
+        if let Some(configured) = registry.default_model()
+            && configured.model.provider_id() != failed_provider
+            && configured.provider.is_authenticated(cx)
+        {
+            return Some(configured.model);
+        }
+        registry
+            .providers()
+            .into_iter()
+            .filter(|provider| provider.id() != failed_provider && provider.is_authenticated(cx))
+            .find_map(|provider| {
+                provider
+                    .default_model(cx)
+                    .or_else(|| provider.provided_models(cx).into_iter().next())
+            })
+    }
+
+    fn try_another_model_button(
+        &self,
+        model: Arc<dyn LanguageModel>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label = format!("Try {}", model.name().0);
+        let tooltip = format!(
+            "Switch this chat to {} · {} and send it again",
+            model.provider_name().0,
+            model.name().0
+        );
+        Button::new("try-another-model", label)
+            .label_size(LabelSize::Small)
+            .style(ButtonStyle::Filled)
+            .tooltip(Tooltip::text(tooltip))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let Some(thread) = this.as_native_thread(cx) else {
+                    return;
+                };
+                thread.update(cx, |thread, cx| thread.set_model(model.clone(), cx));
+                if let Some(connection) = this.as_native_connection(cx) {
+                    connection
+                        .0
+                        .update(cx, |agent, _| agent.notify_model_selection_changed());
+                }
+                this.retry_generation(cx);
+            }))
     }
 
     fn render_model_not_available_error(&self, cx: &mut Context<Self>) -> Option<Callout> {
