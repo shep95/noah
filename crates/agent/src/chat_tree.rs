@@ -458,6 +458,42 @@ impl NativeAgent {
         })
     }
 
+    /// What a side chat concluded, as the one message "bring back" hands
+    /// to the thread it was opened from.
+    pub fn side_chat_conclusion(
+        &mut self,
+        id: acp::SessionId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String>> {
+        let model = match summary_model(cx) {
+            Ok(model) => model,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let snapshot = self.chat_thread_snapshot(&id, cx);
+        cx.spawn(async move |_this, cx| {
+            let thread = snapshot.await?;
+            anyhow::ensure!(
+                !thread.messages.is_empty(),
+                "this side chat has nothing to bring back yet"
+            );
+            let title = if thread.title.is_empty() {
+                "side chat".to_string()
+            } else {
+                thread.title.to_string()
+            };
+            let reply = complete(
+                model,
+                request_messages(&thread.messages),
+                asherin_chat::BRING_BACK_PROMPT.to_string(),
+                Some(id.to_string()),
+                cx,
+            )
+            .await?;
+            asherin_chat::bring_back_message(&title, &reply)
+                .context("the summary model didn't say what the side chat concluded")
+        })
+    }
+
     /// Picks the custom chat agent a conversation uses, or none, and
     /// switches to the agent's model when its file names one.
     pub fn set_chat_agent(

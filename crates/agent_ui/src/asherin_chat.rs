@@ -574,6 +574,7 @@ pub(crate) async fn wait_for_session(
 pub(crate) fn open_side_chat(
     source: acp::SessionId,
     source_title: SharedString,
+    source_folder: Option<PathBuf>,
     seed: String,
     cx: &mut App,
 ) {
@@ -596,6 +597,7 @@ pub(crate) fn open_side_chat(
                 let mut side =
                     ChatConversation::new(session_id, source_title, ConversationKind::Side);
                 side.agent_thread_id = Some(source);
+                side.project_path = source_folder;
                 cx.update(|cx| chat_tree::link_chat_conversation(side, cx))
                     .await?;
                 cx.update(notify_chat_tree_changed);
@@ -893,6 +895,13 @@ async fn with_project_panel<R: 'static>(
             (window, workspace)
         }
     };
+    // A room found in this window may be behind the workspace in front, so
+    // it is brought forward before its panel is used.
+    window.update(cx, |multi_workspace, window, cx| {
+        if multi_workspace.workspace() != &workspace {
+            multi_workspace.activate(workspace.clone(), None, window, cx);
+        }
+    })?;
     let mut then = Some(then);
     for _ in 0..200 {
         let result = window.update(cx, |_, window, cx| {
@@ -939,6 +948,7 @@ pub(crate) fn run_handoff(
     chat_session: acp::SessionId,
     note: String,
     project: CodeProjectChoice,
+    from_chat: bool,
     cx: &mut App,
 ) {
     show_chat_toast(
@@ -1025,9 +1035,13 @@ pub(crate) fn run_handoff(
             handoff_node.parent_conversation_id = Some(chat_session);
             handoff_node.agent_thread_id = Some(session_id);
             handoff_node.project_path = Some(project.path.clone());
-            cx.update(|cx| chat_tree::link_chat_conversation(handoff_node, cx))
-                .await?;
-            cx.update(notify_chat_tree_changed);
+            // Only asherin.chat's conversations are in its tree; a thread
+            // from pages, search or the board hands off without a node.
+            if from_chat {
+                cx.update(|cx| chat_tree::link_chat_conversation(handoff_node, cx))
+                    .await?;
+                cx.update(notify_chat_tree_changed);
+            }
             Ok(match clause_ids.as_slice() {
                 [] => format!("taken to code in {}", project.name),
                 [only] => format!(
@@ -1052,6 +1066,64 @@ pub(crate) fn run_handoff(
         });
     })
     .detach();
+}
+
+/// "bring back" from a side chat: opens the thread it was opened from and
+/// puts what the side chat concluded in that thread's message box, for the
+/// person to send or change.
+pub(crate) fn bring_back_to_source(
+    source: acp::SessionId,
+    source_folder: PathBuf,
+    message: String,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let (panel, window_handle) = with_project_panel(
+            source_folder.clone(),
+            {
+                let source = source.clone();
+                move |_workspace, panel, window, cx| {
+                    panel.update(cx, |panel, cx| {
+                        panel.open_thread(
+                            source,
+                            Some(util::path_list::PathList::new(&[source_folder])),
+                            None,
+                            window,
+                            cx,
+                        )
+                    });
+                    (panel, window.window_handle())
+                }
+            },
+            cx,
+        )
+        .await?;
+        // The thread loads after the panel opens it.
+        for _ in 0..100 {
+            let placed = window_handle.update(cx, |_, window, cx| {
+                let Some(conversation_view) = panel.read(cx).active_conversation_view() else {
+                    return false;
+                };
+                let Some(thread_view) = conversation_view.read(cx).active_thread().cloned() else {
+                    return false;
+                };
+                if thread_view.read(cx).session_id != source {
+                    return false;
+                }
+                let editor = thread_view.read(cx).active_editor(cx);
+                editor.update(cx, |editor, cx| editor.insert_text(&message, window, cx));
+                true
+            })?;
+            if placed {
+                return anyhow::Ok(());
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+        }
+        anyhow::bail!("the thread this side chat came from didn't open")
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Opens the shepherd-room thread a chat was handed to.

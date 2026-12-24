@@ -56,6 +56,32 @@ impl ThreadView {
         self.is_subagent()
     }
 
+    /// The noah room this thread belongs to, when it's pages, search or
+    /// the board: rooms whose threads are talk, so they can go to code too.
+    fn talk_room_name(&self, cx: &App) -> Option<&'static str> {
+        let folder = self.workspace.upgrade()?.read(cx).noah_room_folder(cx)?;
+        [
+            (paths::pages_directory(), "pages"),
+            (paths::search_directory(), "search"),
+            (paths::board_directory(), "board"),
+        ]
+        .into_iter()
+        .find_map(|(directory, name)| (folder == directory).then_some(name))
+    }
+
+    /// A side chat that remembers the thread it was opened from, so what it
+    /// concluded can go back there.
+    fn side_chat_source(&self) -> Option<(acp::SessionId, std::path::PathBuf)> {
+        let conversation = self.chat_room.conversation.as_ref()?;
+        if conversation.kind != ConversationKind::Side {
+            return None;
+        }
+        Some((
+            conversation.agent_thread_id.clone()?,
+            conversation.project_path.clone()?,
+        ))
+    }
+
     pub(crate) fn is_chat_branch(&self) -> bool {
         self.chat_room
             .conversation
@@ -341,6 +367,30 @@ impl ThreadView {
     }
 
     pub(crate) fn bring_back(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((source, source_folder)) = self.side_chat_source() {
+            let Some(native_agent) = self.native_agent(cx) else {
+                return;
+            };
+            let side_id = self.session_id.clone();
+            let conclusion =
+                native_agent.update(cx, |agent, cx| agent.side_chat_conclusion(side_id, cx));
+            self.set_chat_status(Some("bringing back…".into()), cx);
+            self.chat_room._work = Some(cx.spawn(async move |this, cx| {
+                let result = conclusion.await;
+                this.update(cx, |this, cx| this.set_chat_status(None, cx))
+                    .log_err();
+                match result {
+                    Ok(message) => cx.update(|cx| {
+                        room::bring_back_to_source(source, source_folder, message, cx)
+                    }),
+                    Err(error) => {
+                        this.update(cx, |this, cx| this.handle_thread_error(error, cx))
+                            .log_err();
+                    }
+                }
+            }));
+            return;
+        }
         if !self.is_chat_branch() {
             self.handle_thread_error(
                 anyhow::anyhow!("only a branch can be brought back to its parent"),
@@ -381,9 +431,12 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_chat_room(cx) {
+        let from_chat = self.is_chat_room(cx);
+        if !from_chat && self.talk_room_name(cx).is_none() {
             self.handle_thread_error(
-                anyhow::anyhow!("take this to code works from asherin.chat"),
+                anyhow::anyhow!(
+                    "take this to code works from asherin.chat, pages, search and the board"
+                ),
                 cx,
             );
             return;
@@ -410,6 +463,7 @@ impl ThreadView {
                 chat_session,
                 note,
                 project,
+                from_chat,
                 cx,
             );
         });
@@ -456,8 +510,16 @@ impl ThreadView {
             latest_answer.as_deref(),
         );
         let source = self.session_id.clone();
-        let source_title: SharedString = format!("from shepherd: {title}").into();
-        cx.defer(move |cx| room::open_side_chat(source, source_title, seed, cx));
+        let room_name = self.talk_room_name(cx).unwrap_or("shepherd");
+        let source_title: SharedString = format!("from {room_name}: {title}").into();
+        let source_folder = self.project.upgrade().and_then(|project| {
+            project
+                .read(cx)
+                .visible_worktrees(cx)
+                .next()
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        });
+        cx.defer(move |cx| room::open_side_chat(source, source_title, source_folder, seed, cx));
     }
 
     /// `/agent new <description>` drafts an agent, `/agent <name>` picks
@@ -636,6 +698,20 @@ impl ThreadView {
                         }))
                         .into_any_element(),
                 );
+                if self.talk_room_name(cx).is_some() {
+                    controls.push(
+                        Button::new("room-take-to-code", "take this to code")
+                            .label_size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .tooltip(Tooltip::text(
+                                "summarize what was decided here, draft spec clauses and open a shepherd thread in a project",
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.take_to_code(String::new(), window, cx)
+                            }))
+                            .into_any_element(),
+                    );
+                }
             }
             return controls;
         }
@@ -743,7 +819,18 @@ impl ThreadView {
                         .into_any_element(),
                 );
             }
-            if self.is_chat_branch() {
+            if self.side_chat_source().is_some() {
+                controls.push(
+                    Button::new("chat-bring-back-side", "bring back")
+                        .label_size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .tooltip(Tooltip::text(
+                            "put what this side chat concluded in the thread it came from",
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| this.bring_back(window, cx)))
+                        .into_any_element(),
+                );
+            } else if self.is_chat_branch() {
                 let tooltip: SharedString = match &self.chat_room.parent_title {
                     Some(title) if !title.is_empty() => {
                         format!("post what this branch concluded into \"{title}\"").into()
