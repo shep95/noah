@@ -495,7 +495,7 @@ impl ThreadView {
         }
     }
 
-    fn pick_chat_agent(&mut self, agent: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn pick_chat_agent(&mut self, agent: Option<String>, cx: &mut Context<Self>) {
         let Some(native_agent) = self.native_agent(cx) else {
             return;
         };

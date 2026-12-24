@@ -1,6 +1,5 @@
-use agent_client_protocol::schema::v1 as acp;
 use agent_ui::thread_metadata_store::{ThreadMetadata, ThreadMetadataStore};
-use agent_ui::{Agent, AgentInitialContent, AgentPanel, AgentThreadSource};
+use agent_ui::{Agent, AgentPanel, AgentThreadSource};
 use editor::{Editor, EditorElement, EditorStyle};
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Pixels,
@@ -99,22 +98,6 @@ impl NoahHome {
             workspace.focus_panel::<AgentPanel>(window, cx);
             Some(panel)
         })
-    }
-
-    fn new_chat(&self, prefill: &'static str, window: &mut Window, cx: &mut App) {
-        let Some(panel) = self.agent_panel(window, cx) else {
-            return;
-        };
-        panel.update(cx, |panel, cx| {
-            panel.new_thread_with_content(
-                AgentInitialContent::ContentBlock {
-                    blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(prefill))],
-                    auto_submit: false,
-                },
-                window,
-                cx,
-            );
-        });
     }
 
     fn open_thread(&self, metadata: &ThreadMetadata, window: &mut Window, cx: &mut App) {
@@ -258,10 +241,12 @@ impl Render for NoahHome {
             })
         });
 
+        // Each pin is a saved asherin.chat agent; its file in the chat
+        // agents folder holds its instructions and, optionally, its model.
         let pins = [
-            ("home-pin-aureon", "aureon", "aureon: "),
-            ("home-pin-axrlen", "axrlen", "@axrlen "),
-            ("home-pin-zophiel", "zophiel", "zophiel: observe "),
+            ("home-pin-aureon", "aureon"),
+            ("home-pin-axrlen", "axrlen"),
+            ("home-pin-zophiel", "zophiel"),
         ];
 
         let list = v_flex()
@@ -285,10 +270,15 @@ impl Render for NoahHome {
             .child(self.render_search(cx))
             .when(!searching, |this| {
                 this.child(Self::section("pinned"))
-                    .children(pins.into_iter().map(|(id, label, prefill)| {
-                        Self::row(id, label).on_click(cx.listener(move |this, _, window, cx| {
-                            this.new_chat(prefill, window, cx)
-                        }))
+                    .children(pins.into_iter().map(|(id, agent)| {
+                        Self::row(id, agent).on_click(move |_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(zed_actions::OpenAsherinChatAgent {
+                                    agent: agent.to_string(),
+                                }),
+                                cx,
+                            )
+                        })
                     }))
             })
             .child(Self::section(if searching { "threads" } else { "recents" }))

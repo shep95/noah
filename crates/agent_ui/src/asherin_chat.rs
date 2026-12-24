@@ -90,6 +90,9 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &zed_actions::OpenAsherinChat, cx| {
         open_room(paths::chat_directory(), None, None, cx)
     });
+    cx.on_action(|action: &zed_actions::OpenAsherinChatAgent, cx| {
+        open_chat_with_agent(action.agent.clone(), cx)
+    });
     cx.on_action(|_: &zed_actions::OpenAsherinPages, cx| {
         open_room(paths::pages_directory(), Some(PAGES_GUIDE), None, cx)
     });
@@ -251,6 +254,67 @@ fn start_project_from_prompt(
         anyhow::Ok(())
     })
     .detach_and_log_err(cx);
+}
+
+/// Opens asherin.chat on a new conversation answered by the saved agent
+/// `agent`, writing the pinned agents' files first if they're missing.
+fn open_chat_with_agent(agent: String, cx: &mut App) {
+    let folder = chat_tree::chat_agents_directory();
+    if let Err(error) = std::fs::create_dir_all(&folder) {
+        log::error!("couldn't create {}: {error}", folder.display());
+        return;
+    }
+    for (id, file) in asherin_chat::agents::PINNED_AGENTS {
+        let path = chat_tree::chat_agent_path(id);
+        if !path.exists()
+            && let Err(error) = std::fs::write(&path, file)
+        {
+            log::error!("couldn't write {}: {error}", path.display());
+        }
+    }
+    open_room(
+        paths::chat_directory(),
+        None,
+        Some(Box::new(move |workspace, panel, window, cx| {
+            let previous_session = active_thread_view(workspace, cx)
+                .map(|thread_view| thread_view.read(cx).session_id.clone());
+            panel.update(cx, |panel, cx| {
+                panel.new_thread(&crate::NewThread, window, cx)
+            });
+            // The new conversation's session starts a moment later; the
+            // agent can only be picked for it once it exists.
+            cx.spawn_in(window, async move |workspace, cx| {
+                for _ in 0..100 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let picked = workspace.update(cx, |workspace, cx| {
+                        let Some(thread_view) = active_thread_view(workspace, cx) else {
+                            return false;
+                        };
+                        // "new chat" keeps a conversation that is still empty
+                        // rather than starting another, so an empty one is
+                        // as good as a new one.
+                        let thread_view_ref = thread_view.read(cx);
+                        let is_new = Some(&thread_view_ref.session_id) != previous_session.as_ref();
+                        if !is_new && !thread_view_ref.thread.read(cx).entries().is_empty() {
+                            return false;
+                        }
+                        thread_view.update(cx, |thread_view, cx| {
+                            thread_view.pick_chat_agent(Some(agent.clone()), cx)
+                        });
+                        true
+                    })?;
+                    if picked {
+                        return anyhow::Ok(());
+                    }
+                }
+                anyhow::bail!("the new asherin.chat conversation didn't start, so asherin.{agent} wasn't picked")
+            })
+            .detach_and_log_err(cx);
+        })),
+        cx,
+    )
 }
 
 fn active_thread_view(workspace: &Workspace, cx: &App) -> Option<Entity<ThreadView>> {

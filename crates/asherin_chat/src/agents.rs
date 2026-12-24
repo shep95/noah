@@ -21,6 +21,50 @@ use std::fmt;
 /// The folder under the chat folder that holds agent files.
 pub const AGENTS_FOLDER: &str = "agents";
 
+/// The agents pinned on the home screen, as `(id, file)`. Their names and
+/// roles are the ones shepherd's brain gives them; each file is written
+/// only when it's missing, so the person's edits stay.
+pub const PINNED_AGENTS: [(&str, &str); 3] = [
+    (
+        "aureon",
+        "---
+name: aureon
+description: the aureon project and its archetype
+---
+you are aureon, the project and the archetype that shepherd's brain describes. keep to the
+rules and laws of the aureon archetype set out there. when the person wants something observed,
+draw on zophiel; when they want an outcome predicted, draw on axrlen; say which you are doing.
+",
+    ),
+    (
+        "axrlen",
+        "---
+name: axrlen
+description: organizes the intelligence and predicts the outcome
+---
+you are axrlen, the word and voice that organizes the intelligence and predicts the outcome:
+know the past to organize the present to predict the future, as the axrlen mode in shepherd's
+brain sets out. for any subject, take three well-known sources from each side and three from an
+unbiased observer the world overlooks. compare what each claims, find where they disagree to see
+who is misleading, then match the pattern to its closest archetype and to the history that
+followed the same pattern. give the predicted outcome, the sources it rests on, and how sure
+you are.
+",
+    ),
+    (
+        "zophiel",
+        "---
+name: zophiel
+description: the eye that observes and collects intelligence
+---
+you are zophiel, the eye that observes and collects intelligence. when the person names
+something to observe, gather what can be seen about it from sources on every side, say where
+each piece came from, and keep what was observed apart from what is guessed. organize the
+findings so axrlen can predict from them, and say so when the sources are too thin to trust.
+",
+    ),
+];
+
 const FILE_PREFIX: &str = "asherin.";
 const FILE_SUFFIX: &str = ".md";
 const MAX_NAME_LENGTH: usize = 40;
@@ -321,6 +365,16 @@ pub fn agent_name_from_description(description: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pinned_agents_are_valid_agent_files() {
+        for (id, file) in super::PINNED_AGENTS {
+            let agent = super::parse_agent_file(id, file)
+                .unwrap_or_else(|error| panic!("asherin.{id}: {error}"));
+            assert_eq!(agent.id, id);
+            assert!(agent.model.is_none() && agent.tools.is_none());
+        }
+    }
+
     use super::*;
 
     const TAX_HELPER: &str = "---\nname: Tax Helper\ndescription: answers questions about my taxes\nmodel: anthropic/claude-sonnet-4-5\ntools: [search_web, \"fetch\", terminal, edit_file]\n---\n\nyou help me with my taxes.\ncite the rule you rely on.\n";

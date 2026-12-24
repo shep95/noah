@@ -211,6 +211,16 @@ pub struct OpenInBrowserRoom {
     pub url: String,
 }
 
+/// Starts a new asherin.chat conversation answered by one of your saved
+/// agents, such as the ones pinned on the home screen.
+#[derive(PartialEq, Clone, Debug, Deserialize, JsonSchema, Action)]
+#[action(namespace = zed)]
+#[serde(deny_unknown_fields)]
+pub struct OpenAsherinChatAgent {
+    /// The agent's id: `asherin.<id>.md` in the chat agents folder.
+    pub agent: String,
+}
+
 /// Uses one of the backgrounds that ship with noah, or noah's default one
 /// when `name` is empty.
 #[derive(PartialEq, Clone, Debug, Deserialize, JsonSchema, Action)]
