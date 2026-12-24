@@ -27,6 +27,7 @@ use noah_device::intel::{
     TrafficReport, Watcher, WifiReport,
 };
 use noah_device::startup::StartupItem;
+use noah_trust::shield_tunnel;
 use ui::{Divider, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
@@ -202,6 +203,8 @@ pub struct DevicePanel {
     startup: Vec<StartupItem>,
     duplicates: DuplicateScan,
     ad_blocker: AdBlocker,
+    /// The shield's latest tunnel report and noah's Tor, once read.
+    shield_tunnel: Option<(Option<shield_tunnel::TunnelReport>, shield_tunnel::TorState)>,
     message: Option<SharedString>,
     show_all_startup: bool,
     intel: Option<Intel>,
@@ -248,6 +251,7 @@ impl DevicePanel {
                 startup: Vec::new(),
                 duplicates: DuplicateScan::Idle,
                 ad_blocker: AdBlocker::Checking,
+                shield_tunnel: None,
                 message: None,
                 show_all_startup: false,
                 intel: None,
@@ -440,7 +444,13 @@ impl DevicePanel {
         cx.spawn(async move |this, cx| {
             let hosts = fs.load(&adblock::hosts_path()).await.unwrap_or_default();
             let blocked_domains = adblock::blocked_domain_count(&hosts);
+            let tunnel = cx
+                .background_spawn(async {
+                    (shield_tunnel::load_report(), shield_tunnel::tor_state())
+                })
+                .await;
             this.update(cx, |this, cx| {
+                this.shield_tunnel = Some(tunnel);
                 this.ad_blocker = if blocked_domains == 0 {
                     AdBlocker::Off
                 } else {
@@ -1859,11 +1869,114 @@ impl DevicePanel {
         section
     }
 
+    fn render_privacy(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        section("privacy")
+            .child(muted(
+                "two shields cover your browsing. The ad blocker works for every app on this \
+                 device; noah shield works inside one browser, with its own ad rules and a \
+                 tunnel that hides your address from sites.",
+            ))
+            .child(self.render_ad_blocker(cx))
+            .child(self.render_shield_tunnel())
+    }
+
+    fn render_shield_tunnel(&self) -> impl IntoElement {
+        let block = v_flex().gap_1().pt_1().child(
+            Label::new("noah shield's tunnel")
+                .size(LabelSize::Small)
+                .color(Color::Default),
+        );
+        let Some((report, tor)) = &self.shield_tunnel else {
+            return block.child(muted("checking…"));
+        };
+        let (line, color) = match report {
+            None => (
+                "no browser here has told noah about its tunnel yet. Install noah shield, \
+                 turn on its tunnel, and it shows here."
+                    .to_string(),
+                Color::Muted,
+            ),
+            Some(report) => {
+                let server = if report.server.is_empty() {
+                    "its server".to_string()
+                } else if report.server_country.is_empty() {
+                    report.server.clone()
+                } else {
+                    format!("{} ({})", report.server, report.server_country)
+                };
+                match report.state.as_str() {
+                    "up" if report.exit_country.is_empty() => {
+                        (format!("on, through {server}"), Color::Success)
+                    }
+                    "up" => (
+                        format!(
+                            "on, through {server}: sites see you in {}",
+                            report.exit_country
+                        ),
+                        Color::Success,
+                    ),
+                    "checking" => (format!("connecting through {server}…"), Color::Muted),
+                    "held" => (
+                        format!("holding: nothing leaves the browser until {server} answers"),
+                        Color::Warning,
+                    ),
+                    "error" if report.error.is_empty() => {
+                        ("the tunnel has a problem".to_string(), Color::Error)
+                    }
+                    "error" => (format!("problem: {}", report.error), Color::Error),
+                    _ => (
+                        "off: sites see this computer's own address".to_string(),
+                        Color::Muted,
+                    ),
+                }
+            }
+        };
+        let when = report
+            .as_ref()
+            .and_then(|report| chrono::DateTime::parse_from_rfc3339(&report.at).ok())
+            .map(|at| {
+                format!(
+                    "as the shield last said, {}. Closing the browser ends the tunnel without a word.",
+                    at.with_timezone(&chrono::Local).format("%b %-d %H:%M")
+                )
+            });
+        let tor_line = if tor.listening {
+            let mut line = format!(
+                "noah's Tor for the shield is running on port {} ({}% connected",
+                shield_tunnel::SOCKS_PORT,
+                tor.bootstrapped
+            );
+            if !tor.country.is_empty() {
+                line.push_str(&format!(", exit in {}", tor.country));
+            }
+            line.push(')');
+            if let Some(problem) = &tor.problem {
+                line.push_str(&format!(": {problem}"));
+            }
+            Some(line)
+        } else {
+            None
+        };
+        block
+            .child(Label::new(line).size(LabelSize::Small).color(color))
+            .when_some(when, |block, when| block.child(muted(when)))
+            .when_some(tor_line, |block, tor_line| block.child(muted(tor_line)))
+            .child(muted("the shield's popup turns the tunnel on and off."))
+    }
+
     fn render_ad_blocker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let section = section("ad blocker").child(muted(
-            "blocks ad and tracking domains for every app and browser on this device, using the \
-             hosts file. Changing it asks for administrator approval.",
-        ));
+        let section = v_flex()
+            .gap_1()
+            .pt_1()
+            .child(
+                Label::new("ad blocker")
+                    .size(LabelSize::Small)
+                    .color(Color::Default),
+            )
+            .child(muted(
+                "blocks ad and tracking domains for every app and browser on this device, \
+                 using the hosts file. Changing it asks for administrator approval.",
+            ));
         match &self.ad_blocker {
             AdBlocker::Checking => section.child(muted("checking…")),
             AdBlocker::Working(status) => section.child(muted(status.clone())),
@@ -2358,7 +2471,7 @@ impl Render for DevicePanel {
             .child(Divider::horizontal())
             .child(self.render_drawer(cx))
             .child(Divider::horizontal())
-            .child(self.render_ad_blocker(cx))
+            .child(self.render_privacy(cx))
             .child(Divider::horizontal())
             .child(self.render_duplicates(cx));
         v_flex()

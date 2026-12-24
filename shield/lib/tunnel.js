@@ -349,7 +349,30 @@ async function setStatus(status) {
     };
     await Shield.log({ kind: "vpn", text: words[status.state] || status.state, detail: status.error || (status.latencyMs ? status.latencyMs + " ms" : "") });
   }
+  if (previous.state !== status.state) reportToNoah(status);
   return status;
+}
+
+// noah's device room shows the tunnel beside its own ad blocker, so it hears
+// of every change. Only when noah answers already: asking costs the browser
+// starting a program, and without noah there is no one to tell.
+async function reportToNoah(status) {
+  try {
+    const info = Shield.hostInfo ? await Shield.hostInfo() : { present: false };
+    if (!info.present) return;
+    await Shield.host({
+      type: "tunnel.report",
+      tunnel: {
+        state: status.state,
+        server: status.server ? status.server.name || "" : "",
+        serverCountry: status.server ? status.server.country || "" : "",
+        exitCountry: status.exit ? status.exit.country || "" : "",
+        error: status.error || "",
+      },
+    });
+  } catch (error) {
+    console.warn("shield: telling noah about the tunnel", error);
+  }
 }
 
 // Applies the settings to the browser's proxy configuration, then asks the

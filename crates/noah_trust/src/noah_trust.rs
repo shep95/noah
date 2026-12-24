@@ -19,5 +19,6 @@ pub mod provenance;
 pub mod rules_check;
 pub mod secrets;
 pub mod shield_reports;
+pub mod shield_tunnel;
 pub mod spec;
 pub mod timeline;

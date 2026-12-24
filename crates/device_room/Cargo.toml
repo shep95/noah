@@ -21,6 +21,7 @@ gpui.workspace = true
 http_client.workspace = true
 log.workspace = true
 noah_device.workspace = true
+noah_trust.workspace = true
 ui.workspace = true
 util.workspace = true
 workspace.workspace = true

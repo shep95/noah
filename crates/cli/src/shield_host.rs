@@ -11,20 +11,21 @@
 //!   Project's expert bundle when there is none, starts it on a port of its
 //!   own with an exit country when one is asked for, reports how far it has
 //!   bootstrapped, and stops it.
+//! * the tunnel's state, which the shield reports on every change so the
+//!   device room can show it beside the ad blocker.
 
 use anyhow::{Context as _, Result, bail};
+use noah_trust::shield_tunnel;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-pub const HOST_NAME: &str = "com.asherin.noah_shield";
+pub use noah_trust::shield_tunnel::{HOST_NAME, SOCKS_PORT};
 /// The id the shield's manifest key resolves to in Chromium browsers.
 pub const CHROME_EXTENSION_ID: &str = "mabjdhafmgbhjaeiaojlfnjfcjeombaj";
 pub const FIREFOX_EXTENSION_ID: &str = "shield@noah.asherin.com";
-/// Not Tor's usual 9050 or Tor Browser's 9150, so both can run alongside.
-pub const SOCKS_PORT: u16 = 9350;
 const TOR_DIST: &str = "https://dist.torproject.org/torbrowser/";
 const MAX_MESSAGE: usize = 1024 * 1024;
 
@@ -96,7 +97,14 @@ fn handle(message: &Value) -> Result<Value> {
             tor::start(country)
         }
         "tor.stop" => tor::stop(),
-        "tor.log" => Ok(json!({ "log": tor::log_tail(60) })),
+        "tor.log" => Ok(json!({ "log": shield_tunnel::tor_log_tail(60) })),
+        // The shield tells noah when its tunnel changes, so the device room
+        // can show it beside the ad blocker.
+        "tunnel.report" => {
+            let tunnel = message.get("tunnel").context("tunnel is missing")?;
+            shield_tunnel::record_report(tunnel)?;
+            Ok(json!({ "ok": true }))
+        }
         // The shield's footprint page hands shepherd a removal plan. The
         // prompt only lands in the composer; the person still sends it, and
         // every browser action shepherd takes afterwards asks as usual.
@@ -189,7 +197,7 @@ fn open_agent_prompt(prompt: &str) -> Result<()> {
 pub fn register(host_binary: &Path) -> Result<Vec<String>> {
     let host_binary =
         std::fs::canonicalize(host_binary).unwrap_or_else(|_| host_binary.to_path_buf());
-    let directory = paths::data_dir().join("shield-host");
+    let directory = shield_tunnel::host_directory();
     std::fs::create_dir_all(&directory)?;
     let path_text = host_binary.to_string_lossy().into_owned();
     // Windows paths come back from canonicalize with the \\?\ prefix, which
@@ -449,9 +457,9 @@ pub mod tor {
     use super::*;
     use sha2::Digest as _;
 
-    fn tor_dir() -> PathBuf {
-        paths::data_dir().join("tor")
-    }
+    use noah_trust::shield_tunnel::{
+        country_file, log_file, pid_file, tor_directory as tor_dir, tor_listening as listening,
+    };
 
     fn executable(name: &str) -> String {
         if cfg!(target_os = "windows") {
@@ -534,29 +542,12 @@ pub mod tor {
             .find(|(v4, v6)| v4.is_file() && v6.is_file())
     }
 
-    fn pid_file() -> PathBuf {
-        tor_dir().join("tor.pid")
-    }
-
-    fn country_file() -> PathBuf {
-        tor_dir().join("tor.country")
-    }
-
-    fn log_file() -> PathBuf {
-        tor_dir().join("tor.log")
-    }
-
     fn saved_pid() -> Option<u32> {
         std::fs::read_to_string(pid_file())
             .ok()?
             .trim()
             .parse()
             .ok()
-    }
-
-    fn listening() -> bool {
-        let address = std::net::SocketAddr::from(([127, 0, 0, 1], SOCKS_PORT));
-        std::net::TcpStream::connect_timeout(&address, Duration::from_millis(400)).is_ok()
     }
 
     #[cfg(unix)]
@@ -615,41 +606,14 @@ pub mod tor {
         }
     }
 
-    pub fn log_tail(lines: usize) -> Vec<String> {
-        let Ok(text) = std::fs::read_to_string(log_file()) else {
-            return Vec::new();
-        };
-        let all: Vec<&str> = text.lines().collect();
-        let start = all.len().saturating_sub(lines);
-        all[start..].iter().map(|line| line.to_string()).collect()
-    }
-
-    fn bootstrapped() -> (u8, Option<String>) {
-        let mut percent = 0u8;
-        let mut problem = None;
-        for line in log_tail(400) {
-            if let Some(index) = line.find("Bootstrapped ") {
-                let rest = &line[index + "Bootstrapped ".len()..];
-                let digits: String = rest
-                    .chars()
-                    .take_while(|character| character.is_ascii_digit())
-                    .collect();
-                if let Ok(value) = digits.parse::<u8>() {
-                    percent = value;
-                    problem = None;
-                }
-            } else if line.contains("[warn]") || line.contains("[err]") {
-                let text = line.splitn(2, "] ").nth(1).unwrap_or(&line).to_string();
-                problem = Some(text);
-            }
-        }
-        (percent, problem)
-    }
-
     pub fn status() -> Result<Value> {
         let binary = binary();
         let running = running();
-        let (percent, problem) = if running { bootstrapped() } else { (0, None) };
+        let (percent, problem) = if running {
+            shield_tunnel::bootstrap_progress(&shield_tunnel::tor_log_tail(400))
+        } else {
+            (0, None)
+        };
         let country = std::fs::read_to_string(country_file())
             .unwrap_or_default()
             .trim()
