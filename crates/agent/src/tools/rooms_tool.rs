@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use agent_client_protocol::schema::v1 as acp;
 use anyhow::{Context as _, Result};
+use collections::HashMap;
 use futures::FutureExt as _;
 use gpui::{App, AppContext as _, AsyncApp, Task};
 use noah_device::checks::{Check, Status};
@@ -158,8 +159,11 @@ fn append_note(existing: &str, text: &str) -> String {
 /// shapes about 24px apart.
 ///
 /// Actions: `read` lists what is on the board, numbered; `add` places
-/// `items`; `remove` takes away the numbered `indexes` from `read`; `clear`
-/// empties the board.
+/// `items`; `diagram` draws boxes and arrows from a `diagram` of parts and
+/// links, laying them out itself below what is already there (use it for
+/// architecture, flows and anything else that is parts and connections);
+/// `remove` takes away the numbered `indexes` from `read`; `clear` empties
+/// the board.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct BoardToolInput {
     pub action: BoardAction,
@@ -169,6 +173,44 @@ pub struct BoardToolInput {
     /// For `remove`: the numbers `read` gave.
     #[serde(default)]
     pub indexes: Vec<usize>,
+    /// For `diagram`: the parts and how they connect.
+    #[serde(default)]
+    pub diagram: Option<BoardDiagram>,
+}
+
+/// Parts and the links between them. Parts that others depend on or call
+/// are drawn lower, so the diagram reads from the top down.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BoardDiagram {
+    /// A heading drawn above the diagram.
+    #[serde(default)]
+    pub title: Option<String>,
+    pub nodes: Vec<DiagramNode>,
+    #[serde(default)]
+    pub links: Vec<DiagramLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DiagramNode {
+    /// A short name the links refer to.
+    pub id: String,
+    /// What the box says: a few words.
+    pub label: String,
+    /// One more line under the label, in smaller text.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// The box's color, from the same names as shapes; accent when left out.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// An arrow from one part to another, such as "calls" or "depends on".
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DiagramLink {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -176,6 +218,7 @@ pub struct BoardToolInput {
 pub enum BoardAction {
     Read,
     Add,
+    Diagram,
     Remove,
     Clear,
 }
@@ -318,6 +361,14 @@ impl AgentTool for BoardTool {
                 BoardAction::Add => {
                     format!("draw {} on the board", plural(input.items.len(), "shape")).into()
                 }
+                BoardAction::Diagram => match &input.diagram {
+                    Some(diagram) => format!(
+                        "draw a diagram of {} on the board",
+                        plural(diagram.nodes.len(), "part")
+                    )
+                    .into(),
+                    None => "draw a diagram on the board".into(),
+                },
                 BoardAction::Remove => format!(
                     "take {} off the board",
                     plural(input.indexes.len(), "shape")
@@ -347,6 +398,13 @@ impl AgentTool for BoardTool {
                     "draw {} on the board",
                     plural(input.items.len(), "shape")
                 )),
+                BoardAction::Diagram => match &input.diagram {
+                    Some(diagram) if !diagram.nodes.is_empty() => Some(format!(
+                        "draw a diagram of {} on the board",
+                        plural(diagram.nodes.len(), "part")
+                    )),
+                    _ => return Err("give the `diagram` with its `nodes`".to_string()),
+                },
                 BoardAction::Remove if input.indexes.is_empty() => {
                     return Err("give the `indexes` from `read`".to_string());
                 }
@@ -399,6 +457,21 @@ fn apply_to_board(path: &Path, input: &BoardToolInput) -> Result<String> {
             items.extend(input.items.iter().map(BoardItem::to_shape));
             format!("drew {} on the board", plural(input.items.len(), "shape"))
         }
+        BoardAction::Diagram => {
+            let diagram = input
+                .diagram
+                .as_ref()
+                .context("give the `diagram` with its `nodes`")?;
+            let top = bottom_of(items).map_or(DIAGRAM_MARGIN, |bottom| bottom + 64.0);
+            let shapes = lay_out_diagram(diagram, top)?;
+            items.extend(shapes);
+            format!(
+                "drew a diagram of {} and {} on the board, starting {}px from the top",
+                plural(diagram.nodes.len(), "part"),
+                plural(diagram.links.len(), "link"),
+                top.round()
+            )
+        }
         BoardAction::Remove => {
             let count = items.len();
             let mut index = 0;
@@ -424,6 +497,331 @@ fn apply_to_board(path: &Path, input: &BoardToolInput) -> Result<String> {
     object.insert("revision".to_string(), Value::from(revision));
     write_atomically(path, &serde_json::to_string_pretty(&board)?)?;
     Ok(summary)
+}
+
+const DIAGRAM_MARGIN: f32 = 40.0;
+const DIAGRAM_MAX_NODES: usize = 40;
+const DIAGRAM_ROW_GAP: f32 = 72.0;
+const DIAGRAM_COLUMN_GAP: f32 = 40.0;
+const DIAGRAM_LABEL_SIZE: f32 = 16.0;
+const DIAGRAM_NOTE_SIZE: f32 = 13.0;
+
+/// How far down the board's drawings reach, so a new diagram goes beneath
+/// them instead of on top.
+fn bottom_of(items: &[Value]) -> Option<f32> {
+    let number = |value: &Value| value.as_f64().map(|number| number as f32);
+    let point_y = |value: Option<&Value>| match value.and_then(Value::as_array).map(Vec::as_slice) {
+        Some([_, y]) => number(y),
+        _ => None,
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let top = point_y(item.get("origin"));
+            match item.get("kind").and_then(Value::as_str) {
+                Some("rect" | "ellipse" | "image") => Some(top? + point_y(item.get("size"))?),
+                Some("text") => {
+                    let size = item.get("size").and_then(number).unwrap_or(16.0);
+                    Some(top? + size * 1.4)
+                }
+                Some("line") => Some(point_y(item.get("from"))?.max(point_y(item.get("to"))?)),
+                Some("stroke") => item
+                    .get("points")
+                    .and_then(Value::as_array)?
+                    .iter()
+                    .filter_map(|point| point_y(Some(point)))
+                    .reduce(f32::max),
+                _ => None,
+            }
+        })
+        .reduce(f32::max)
+}
+
+fn clipped(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= limit {
+        text.to_string()
+    } else {
+        let kept: String = text.chars().take(limit - 1).collect();
+        format!("{}…", kept.trim_end())
+    }
+}
+
+/// A rough width for `text`; the board has no way to measure it, and the
+/// boxes only need to be wide enough to hold it.
+fn text_width(text: &str, size: f32) -> f32 {
+    text.chars().count() as f32 * size * 0.56
+}
+
+/// Lays `diagram` out in rows from `top` down: each part sits one row below
+/// the lowest part linking to it, and a link that would close a loop is
+/// drawn without moving anything.
+fn lay_out_diagram(diagram: &BoardDiagram, top: f32) -> Result<Vec<Value>> {
+    let nodes = &diagram.nodes;
+    if nodes.is_empty() {
+        anyhow::bail!("the diagram has no `nodes`");
+    }
+    if nodes.len() > DIAGRAM_MAX_NODES {
+        anyhow::bail!(
+            "the diagram has {} parts; draw at most {DIAGRAM_MAX_NODES} at a time, grouping smaller parts together",
+            nodes.len()
+        );
+    }
+    let mut index_of = HashMap::default();
+    for (index, node) in nodes.iter().enumerate() {
+        if index_of.insert(node.id.as_str(), index).is_some() {
+            anyhow::bail!("two parts share the id {:?}", node.id);
+        }
+    }
+    let mut edges = Vec::with_capacity(diagram.links.len());
+    let mut unknown = Vec::new();
+    for link in &diagram.links {
+        match (
+            index_of.get(link.from.as_str()),
+            index_of.get(link.to.as_str()),
+        ) {
+            (Some(&from), Some(&to)) => edges.push((from, to, link.label.as_deref())),
+            (from, to) => {
+                if from.is_none() {
+                    unknown.push(link.from.clone());
+                }
+                if to.is_none() {
+                    unknown.push(link.to.clone());
+                }
+            }
+        }
+    }
+    if !unknown.is_empty() {
+        unknown.sort();
+        unknown.dedup();
+        anyhow::bail!(
+            "links name parts that aren't in `nodes`: {}",
+            unknown.join(", ")
+        );
+    }
+
+    let count = nodes.len();
+    let mut waiting_on = vec![0usize; count];
+    for &(from, to, _) in &edges {
+        if from != to {
+            waiting_on[to] += 1;
+        }
+    }
+    let mut row = vec![0usize; count];
+    let mut placed = vec![false; count];
+    let mut reached = vec![false; count];
+    for _ in 0..count {
+        // A part whose links in have all been placed goes next. When only
+        // loops are left, one is broken at the part with the fewest links
+        // still to come, preferring one a placed part already links to, so
+        // a single link back up a chain doesn't put its end at the top.
+        let Some(node) = (0..count)
+            .filter(|&node| !placed[node])
+            .min_by_key(|&node| (waiting_on[node], !reached[node], node))
+        else {
+            break;
+        };
+        placed[node] = true;
+        for &(from, to, _) in &edges {
+            if from == node && to != node && !placed[to] {
+                waiting_on[to] = waiting_on[to].saturating_sub(1);
+                reached[to] = true;
+                row[to] = row[to].max(row[node] + 1);
+            }
+        }
+    }
+
+    let row_count = row.iter().copied().max().unwrap_or(0) + 1;
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); row_count];
+    for node in 0..count {
+        rows[row[node]].push(node);
+    }
+    // Ordering each row by where the parts linking to it sit keeps most
+    // arrows from crossing.
+    let mut column = vec![0.0f32; count];
+    for row_nodes in &mut rows {
+        let position = |node: usize, column: &[f32]| {
+            let parents: Vec<f32> = edges
+                .iter()
+                .filter(|&&(from, to, _)| to == node && row[from] < row[node])
+                .map(|&(from, _, _)| column[from])
+                .collect();
+            if parents.is_empty() {
+                None
+            } else {
+                Some(parents.iter().sum::<f32>() / parents.len() as f32)
+            }
+        };
+        let mut keyed: Vec<(usize, f32)> = row_nodes
+            .iter()
+            .enumerate()
+            .map(|(order, &node)| (node, position(node, &column).unwrap_or(order as f32)))
+            .collect();
+        keyed.sort_by(|left, right| left.1.total_cmp(&right.1));
+        *row_nodes = keyed.into_iter().map(|(node, _)| node).collect();
+        for (order, &node) in row_nodes.iter().enumerate() {
+            column[node] = order as f32;
+        }
+    }
+
+    let labels: Vec<String> = nodes.iter().map(|node| clipped(&node.label, 28)).collect();
+    let notes: Vec<Option<String>> = nodes
+        .iter()
+        .map(|node| {
+            node.note
+                .as_deref()
+                .filter(|note| !note.trim().is_empty())
+                .map(|note| clipped(note, 36))
+        })
+        .collect();
+    let box_width = (0..count)
+        .map(|node| {
+            let label = text_width(&labels[node], DIAGRAM_LABEL_SIZE);
+            let note = notes[node]
+                .as_deref()
+                .map_or(0.0, |note| text_width(note, DIAGRAM_NOTE_SIZE));
+            label.max(note) + 32.0
+        })
+        .fold(120.0f32, f32::max)
+        .min(260.0);
+    let box_height = if notes.iter().any(Option::is_some) {
+        60.0
+    } else {
+        44.0
+    };
+    let widest_row = rows.iter().map(Vec::len).max().unwrap_or(1) as f32;
+    let full_width = widest_row * box_width + (widest_row - 1.0) * DIAGRAM_COLUMN_GAP;
+
+    let mut shapes = Vec::new();
+    let mut y = top;
+    if let Some(title) = diagram
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+    {
+        shapes.push(json!({
+            "kind": "text",
+            "origin": [DIAGRAM_MARGIN, y],
+            "text": clipped(title, 60),
+            "color": "ink",
+            "size": 20.0,
+        }));
+        y += 44.0;
+    }
+    let mut origin = vec![(0.0f32, 0.0f32); count];
+    for (row_index, row_nodes) in rows.iter().enumerate() {
+        let used = row_nodes.len() as f32;
+        let row_width = used * box_width + (used - 1.0) * DIAGRAM_COLUMN_GAP;
+        let left = DIAGRAM_MARGIN + (full_width - row_width) / 2.0;
+        let row_top = y + row_index as f32 * (box_height + DIAGRAM_ROW_GAP);
+        for (order, &node) in row_nodes.iter().enumerate() {
+            origin[node] = (
+                left + order as f32 * (box_width + DIAGRAM_COLUMN_GAP),
+                row_top,
+            );
+        }
+    }
+
+    let color = |color: Option<&str>, fallback: &str| {
+        color
+            .filter(|color| BOARD_COLORS.contains(color))
+            .unwrap_or(fallback)
+            .to_string()
+    };
+    for node in 0..count {
+        let (x, y) = origin[node];
+        shapes.push(json!({
+            "kind": "rect",
+            "origin": [x, y],
+            "size": [box_width, box_height],
+            "color": color(nodes[node].color.as_deref(), "accent"),
+            "fill": false,
+        }));
+        let label_width = text_width(&labels[node], DIAGRAM_LABEL_SIZE).min(box_width - 16.0);
+        let label_top = if notes[node].is_some() {
+            y + 10.0
+        } else {
+            y + 12.0
+        };
+        shapes.push(json!({
+            "kind": "text",
+            "origin": [x + (box_width - label_width) / 2.0, label_top],
+            "text": labels[node],
+            "color": "ink",
+            "size": DIAGRAM_LABEL_SIZE,
+        }));
+        if let Some(note) = &notes[node] {
+            let note_width = text_width(note, DIAGRAM_NOTE_SIZE).min(box_width - 16.0);
+            shapes.push(json!({
+                "kind": "text",
+                "origin": [x + (box_width - note_width) / 2.0, y + 34.0],
+                "text": note,
+                "color": "muted",
+                "size": DIAGRAM_NOTE_SIZE,
+            }));
+        }
+    }
+
+    let center = |node: usize| {
+        let (x, y) = origin[node];
+        (x + box_width / 2.0, y + box_height / 2.0)
+    };
+    // Where the line from the middle of a box toward `toward` leaves it.
+    let edge_point = |node: usize, toward: (f32, f32)| {
+        let (center_x, center_y) = center(node);
+        let (delta_x, delta_y) = (toward.0 - center_x, toward.1 - center_y);
+        let reach_x = if delta_x == 0.0 {
+            f32::INFINITY
+        } else {
+            (box_width / 2.0) / delta_x.abs()
+        };
+        let reach_y = if delta_y == 0.0 {
+            f32::INFINITY
+        } else {
+            (box_height / 2.0) / delta_y.abs()
+        };
+        let reach = reach_x.min(reach_y).min(1.0);
+        (center_x + delta_x * reach, center_y + delta_y * reach)
+    };
+    for &(from, to, label) in &edges {
+        if from == to {
+            continue;
+        }
+        let start = edge_point(from, center(to));
+        let end = edge_point(to, center(from));
+        shapes.push(json!({
+            "kind": "line",
+            "from": [start.0, start.1],
+            "to": [end.0, end.1],
+            "color": "muted",
+        }));
+        let length = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
+        if length > 0.0 {
+            let (back_x, back_y) = ((start.0 - end.0) / length, (start.1 - end.1) / length);
+            for side in [-1.0f32, 1.0] {
+                let angle = side * 0.45;
+                let (sine, cosine) = angle.sin_cos();
+                let head_x = back_x * cosine - back_y * sine;
+                let head_y = back_x * sine + back_y * cosine;
+                shapes.push(json!({
+                    "kind": "line",
+                    "from": [end.0, end.1],
+                    "to": [end.0 + head_x * 10.0, end.1 + head_y * 10.0],
+                    "color": "muted",
+                }));
+            }
+        }
+        if let Some(label) = label.filter(|label| !label.trim().is_empty()) {
+            shapes.push(json!({
+                "kind": "text",
+                "origin": [(start.0 + end.0) / 2.0 + 6.0, (start.1 + end.1) / 2.0 - 8.0],
+                "text": clipped(label, 24),
+                "color": "muted",
+                "size": DIAGRAM_NOTE_SIZE,
+            }));
+        }
+    }
+    Ok(shapes)
 }
 
 fn describe_board(items: &[Value]) -> String {
@@ -732,7 +1130,95 @@ mod tests {
             action,
             items,
             indexes,
+            diagram: None,
         }
+    }
+
+    fn node(id: &str, label: &str) -> DiagramNode {
+        DiagramNode {
+            id: id.to_string(),
+            label: label.to_string(),
+            note: None,
+            color: None,
+        }
+    }
+
+    fn link(from: &str, to: &str) -> DiagramLink {
+        DiagramLink {
+            from: from.to_string(),
+            to: to.to_string(),
+            label: None,
+        }
+    }
+
+    #[test]
+    fn diagrams_go_below_the_drawing_and_read_downward() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("board.json");
+        std::fs::write(
+            &path,
+            r#"{"revision": 2, "items": [{"kind": "stroke", "points": [[10, 20], [40, 300]], "color": "ink", "width": 2}]}"#,
+        )?;
+        let input = BoardToolInput {
+            action: BoardAction::Diagram,
+            items: Vec::new(),
+            indexes: Vec::new(),
+            diagram: Some(BoardDiagram {
+                title: Some("sample".to_string()),
+                nodes: vec![
+                    node("storage", "storage"),
+                    node("app", "app"),
+                    node("api", "api"),
+                ],
+                // The last link closes a loop back up the chain, which
+                // mustn't lift storage to the top.
+                links: vec![
+                    link("app", "api"),
+                    link("api", "storage"),
+                    link("storage", "api"),
+                ],
+            }),
+        };
+        let drawn = apply_to_board(&path, &input)?;
+        assert!(
+            drawn.starts_with("drew a diagram of 3 parts and 3 links"),
+            "{drawn}"
+        );
+        let board: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+        assert_eq!(board["revision"], 3);
+        let items = board["items"].as_array().context("items")?;
+        assert_eq!(items[0]["kind"], "stroke");
+        assert_eq!(items[1]["text"], "sample");
+        assert_eq!(items[1]["origin"][1], 364.0);
+        let box_top = |label: &str| -> Option<f64> {
+            let text = items
+                .iter()
+                .find(|item| item["kind"] == "text" && item["text"] == label)?;
+            text["origin"][1].as_f64()
+        };
+        let (app, api, storage) = (
+            box_top("app").context("app")?,
+            box_top("api").context("api")?,
+            box_top("storage").context("storage")?,
+        );
+        assert!(app < api && api < storage, "{app} {api} {storage}");
+        let lines = items.iter().filter(|item| item["kind"] == "line").count();
+        assert_eq!(lines, 9, "three arrows, each a line and a two-stroke head");
+        Ok(())
+    }
+
+    #[test]
+    fn diagrams_name_links_to_missing_parts() {
+        let diagram = BoardDiagram {
+            title: None,
+            nodes: vec![node("app", "app")],
+            links: vec![link("app", "database"), link("cache", "app")],
+        };
+        let error = lay_out_diagram(&diagram, 40.0).map(|_| ()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "links name parts that aren't in `nodes`: cache, database"
+        );
     }
 
     #[test]

@@ -72,6 +72,9 @@ actions!(
         /// Asks shepherd to write or update the project's user manual in
         /// `.noah/manual/`, from the spec and what the evidence shows works.
         WriteProjectManual,
+        /// Has shepherd read the open project (or one you pick) and draw its
+        /// parts and how they connect on asherin.board.
+        DrawProjectOnBoard,
         /// Shows or hides the notepad: a pad that floats over noah's window,
         /// which you can drag anywhere and size as you like. It saves itself.
         ToggleNotes,

@@ -1026,6 +1026,17 @@ impl BoardView {
                     }))
             }))
             .child(
+                IconButton::new("board-draw-project", IconName::FileTree)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .tooltip(Tooltip::text(
+                        "draw a project's architecture (shepherd reads it)",
+                    ))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(zed_actions::DrawProjectOnBoard), cx)
+                    }),
+            )
+            .child(
                 IconButton::new("board-photo", IconName::Image)
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Muted)

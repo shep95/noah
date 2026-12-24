@@ -23,7 +23,7 @@ this folder is asherin.board, a whiteboard the person and shepherd share. the pe
 
 - read `board.json` first, every time: the person may have drawn since you last looked. add your items to the end of `items`, raise `revision` by one, and write the whole file back. never drop what is there unless asked to clear or erase.
 - draw the way a person would at a whiteboard: boxes with a text label inside, arrows as a line with a short two-segment stroke for the head, a few words rather than paragraphs. leave room; a diagram that breathes reads better than one that fills the board.
-- for a diagram of many parts, lay the parts out first (a grid or a row with even gaps), then connect them, then label. keep text at size 14 to 18 and lines at width 2.
+- for a diagram of parts and how they connect (an architecture, a flow), use the board tool's `diagram` action when you have it: it lays the boxes and arrows out below what is there. by hand, lay the parts out first (a grid or a row with even gaps), then connect them, then label. keep text at size 14 to 18 and lines at width 2.
 - when the person asks you to draw something they described, say in one line what you drew and where; when they ask what is on the board, describe the items in plain words, not json.
 - photos the person adds are files in `images/`; you can look at them if a tool lets you read images, and refer to them by position on the board.
 

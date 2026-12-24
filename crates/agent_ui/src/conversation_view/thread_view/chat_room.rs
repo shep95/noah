@@ -469,7 +469,13 @@ impl ThreadView {
         });
         window.defer(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| {
-                room::pick_code_project(workspace, on_pick, window, cx);
+                room::pick_code_project(
+                    workspace,
+                    "take this to which project?",
+                    on_pick,
+                    window,
+                    cx,
+                );
             });
         });
     }

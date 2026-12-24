@@ -42,6 +42,8 @@ const BOARD_GUIDE: &str = include_str!("../../../assets/shepherd/board_guide.md"
 const LEDGER_GUIDE: &str = include_str!("../../../assets/shepherd/ledger_guide.md");
 const READING_GUIDE: &str = include_str!("../../../assets/shepherd/reading_guide.md");
 const MANUAL_PROMPT: &str = include_str!("../../../assets/shepherd/manual_prompt.md");
+const BOARD_ARCHITECTURE_PROMPT: &str =
+    include_str!("../../../assets/shepherd/board_architecture_prompt.md");
 const PROMPT_PROJECT_GUIDE: &str =
     include_str!("../../../assets/shepherd/prompt_project_guide.md");
 
@@ -126,6 +128,9 @@ pub fn init(cx: &mut App) {
         };
         workspace.register_action(|workspace, _: &zed_actions::StartProjectFromPrompt, window, cx| {
             start_project_from_prompt(workspace, window, cx);
+        });
+        workspace.register_action(|workspace, _: &zed_actions::DrawProjectOnBoard, window, cx| {
+            draw_project_on_board(workspace, window, cx);
         });
         workspace.register_action(|_workspace, _: &zed_actions::WriteProjectManual, window, cx| {
             window.dispatch_action(
@@ -654,6 +659,7 @@ fn open_project_roots(cx: &App) -> Vec<PathBuf> {
 }
 
 struct CodeProjectDelegate {
+    question: Arc<str>,
     projects: Vec<CodeProject>,
     matches: Vec<StringMatch>,
     selected_index: usize,
@@ -680,7 +686,7 @@ impl PickerDelegate for CodeProjectDelegate {
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "take this to which project?".into()
+        self.question.clone()
     }
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
@@ -786,15 +792,76 @@ impl PickerDelegate for CodeProjectDelegate {
     }
 }
 
-/// Asks which project to take a chat to, then runs `on_pick` with it.
+/// Draws the architecture of this workspace's project on the board, or of a
+/// project the person picks when this is one of noah's own rooms.
+fn draw_project_on_board(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let root = workspace
+        .project()
+        .read(cx)
+        .visible_worktrees(cx)
+        .next()
+        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        .filter(|root| !is_noah_room(root));
+    match root {
+        Some(root) => start_board_drawing(
+            CodeProjectChoice {
+                name: project_name(&root),
+                path: root,
+            },
+            cx,
+        ),
+        None => pick_code_project(
+            workspace,
+            "draw which project on the board?",
+            Box::new(start_board_drawing),
+            window,
+            cx,
+        ),
+    }
+}
+
+/// Starts a shepherd thread in `project` that reads it and draws it on the
+/// board; the board tool, not this thread's folder, holds the drawing.
+fn start_board_drawing(project: CodeProjectChoice, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        with_project_panel(
+            project.path,
+            |_workspace, panel, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.new_thread_with_content(
+                        AgentInitialContent::ContentBlock {
+                            blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(
+                                BOARD_ARCHITECTURE_PROMPT,
+                            ))],
+                            auto_submit: true,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            },
+            cx,
+        )
+        .await
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Asks `question` about which project to use, then runs `on_pick` with it.
 pub(crate) fn pick_code_project(
     workspace: &mut Workspace,
+    question: &str,
     on_pick: Box<dyn FnOnce(CodeProjectChoice, &mut App)>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     let fs = workspace.app_state().fs.clone();
     let delegate = CodeProjectDelegate {
+        question: question.into(),
         projects: Vec::new(),
         matches: Vec::new(),
         selected_index: 0,
