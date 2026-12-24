@@ -4547,17 +4547,28 @@ impl Thread {
                 })
             })
             .collect();
-        if Self::is_chat_project(&self.project, cx)
-            && let Ok(text) = std::fs::read_to_string(
+        // The shared memory and the notepad are the person's own, kept
+        // outside any one project, so every room reads them: a fact noted
+        // in a chat is known in code, and the other way round.
+        let shared = [
+            (
                 paths::chat_directory().join(asherin_chat::MEMORY_FILE_NAME),
-            )
-            && !text.trim().is_empty()
-        {
-            knowledge.push(crate::KnowledgeFile {
-                label: "global chat memory (~/.noah/chat/memory.md, shared by every chat)"
-                    .to_string(),
-                content: redact(&noah_trust::project_files::clip(text.trim())),
-            });
+                "shared memory (~/.noah/chat/memory.md, known in every room and project)",
+            ),
+            (
+                paths::notes_file(),
+                "notepad (~/.noah/notes.md, the person writes here; edit it only when asked)",
+            ),
+        ];
+        for (path, label) in shared {
+            if let Ok(text) = std::fs::read_to_string(&path)
+                && !text.trim().is_empty()
+            {
+                knowledge.push(crate::KnowledgeFile {
+                    label: label.to_string(),
+                    content: redact(&noah_trust::project_files::clip(text.trim())),
+                });
+            }
         }
         knowledge
     }

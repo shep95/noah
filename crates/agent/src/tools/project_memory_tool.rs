@@ -35,6 +35,12 @@ use crate::{AgentTool, ToolCallEventStream, ToolInput};
 ///
 /// Actions: `read` shows a file; `add` appends an entry; `remove` deletes
 /// entries containing `text`; `replace` rewrites the whole file (for intent).
+///
+/// With `everywhere`, `memory` means the shared memory instead: one file
+/// every room and project reads (chat, pages, search, the board and every
+/// code project). Use it for what the person wants known wherever they work,
+/// such as how they like to be answered or facts about themselves they
+/// asked you to remember; keep project facts in the project's own memory.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectMemoryToolInput {
     pub action: MemoryAction,
@@ -45,6 +51,27 @@ pub struct ProjectMemoryToolInput {
     /// For `add` to the spec: which kind of clause.
     #[serde(default)]
     pub clause_kind: Option<SpecClauseKind>,
+    /// With `file` `memory`: the shared memory every room reads, not this
+    /// project's.
+    #[serde(default)]
+    pub everywhere: bool,
+}
+
+const SHARED_MEMORY_DISPLAY: &str = "~/.noah/chat/memory.md";
+
+impl ProjectMemoryToolInput {
+    fn shares(&self) -> bool {
+        self.everywhere && self.file == MemoryFile::Memory
+    }
+
+    /// The file as the person would name it, for titles and results.
+    fn display_path(&self) -> String {
+        if self.shares() {
+            SHARED_MEMORY_DISPLAY.to_string()
+        } else {
+            format!(".noah/{}", self.file.file_name())
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -137,7 +164,7 @@ impl AgentTool for ProjectMemoryTool {
                     MemoryAction::Remove => "remove from",
                     MemoryAction::Replace => "rewrite",
                 };
-                format!("{verb} .noah/{}", input.file.file_name()).into()
+                format!("{verb} {}", input.display_path()).into()
             }
             Err(_) => "project memory".into(),
         }
@@ -152,13 +179,19 @@ impl AgentTool for ProjectMemoryTool {
         let project = self.project.clone();
         cx.spawn(async move |cx| {
             let input = input.recv().await.map_err(|error| error.to_string())?;
-            let root = cx
-                .update(|cx| super::evidence_tool::first_root(&project, cx))
-                .ok_or_else(|| "open a project folder first".to_string())?;
-            let path = project_files::path(&root, input.file.file_name());
+            let path = if input.shares() {
+                paths::chat_directory().join(asherin_chat::MEMORY_FILE_NAME)
+            } else {
+                let root = cx
+                    .update(|cx| super::evidence_tool::first_root(&project, cx))
+                    .ok_or_else(|| "open a project folder first".to_string())?;
+                project_files::path(&root, input.file.file_name())
+            };
+            let shown = input.display_path();
             if input.action == MemoryAction::Read {
-                return Ok(std::fs::read_to_string(&path)
-                    .unwrap_or_else(|_| format!(".noah/{} is empty", input.file.file_name())));
+                return Ok(
+                    std::fs::read_to_string(&path).unwrap_or_else(|_| format!("{shown} is empty"))
+                );
             }
             let text = input
                 .text
@@ -166,14 +199,11 @@ impl AgentTool for ProjectMemoryTool {
                 .filter(|text| !text.trim().is_empty())
                 .ok_or_else(|| "give the `text`".to_string())?;
             let description = match input.action {
-                MemoryAction::Add => {
-                    format!("remember in .noah/{}: {text}", input.file.file_name())
+                MemoryAction::Add => format!("remember in {shown}: {text}"),
+                MemoryAction::Remove => {
+                    format!("forget from {shown} entries containing: {text}")
                 }
-                MemoryAction::Remove => format!(
-                    "forget from .noah/{} entries containing: {text}",
-                    input.file.file_name()
-                ),
-                _ => format!("rewrite .noah/{}", input.file.file_name()),
+                _ => format!("rewrite {shown}"),
             };
             let authorize = cx.update(|cx| {
                 let context =
@@ -210,7 +240,10 @@ fn apply(input: &ProjectMemoryToolInput, path: &Path, text: String) -> anyhow::R
             return Ok(format!("added {id} to .noah/spec.md"));
         }
         (MemoryAction::Add, file) => {
-            let mut updated = if existing.trim().is_empty() {
+            let mut updated = if existing.trim().is_empty() && input.shares() {
+                "# shared memory\n\nWhat shepherd keeps in mind in every room and project. Edit freely.\n"
+                    .to_string()
+            } else if existing.trim().is_empty() {
                 file.heading().to_string()
             } else {
                 existing.trim_end().to_string() + "\n"
@@ -234,10 +267,7 @@ fn apply(input: &ProjectMemoryToolInput, path: &Path, text: String) -> anyhow::R
                 .collect();
             let removed = existing.lines().count() - kept.len();
             if removed == 0 {
-                return Ok(format!(
-                    "nothing in .noah/{} contains that",
-                    input.file.file_name()
-                ));
+                return Ok(format!("nothing in {} contains that", input.display_path()));
             }
             std::fs::write(path, kept.join("\n") + "\n")?;
             return Ok(format!(
@@ -248,5 +278,51 @@ fn apply(input: &ProjectMemoryToolInput, path: &Path, text: String) -> anyhow::R
         (MemoryAction::Read, _) => existing.clone(),
     };
     std::fs::write(path, &updated)?;
-    Ok(format!("saved .noah/{}", input.file.file_name()))
+    Ok(format!("saved {}", input.display_path()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(action: MemoryAction, everywhere: bool) -> ProjectMemoryToolInput {
+        ProjectMemoryToolInput {
+            action,
+            file: MemoryFile::Memory,
+            text: None,
+            clause_kind: None,
+            everywhere,
+        }
+    }
+
+    #[test]
+    fn everywhere_names_the_shared_memory() {
+        assert_eq!(
+            input(MemoryAction::Add, true).display_path(),
+            "~/.noah/chat/memory.md"
+        );
+        assert_eq!(
+            input(MemoryAction::Add, false).display_path(),
+            ".noah/memory.md"
+        );
+        let mut spec = input(MemoryAction::Add, true);
+        spec.file = MemoryFile::Spec;
+        assert_eq!(spec.display_path(), ".noah/spec.md");
+    }
+
+    #[test]
+    fn starts_the_shared_memory_with_its_own_heading() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("memory.md");
+        let result = apply(
+            &input(MemoryAction::Add, true),
+            &path,
+            "answers short".into(),
+        )?;
+        assert_eq!(result, "saved ~/.noah/chat/memory.md");
+        let text = std::fs::read_to_string(&path)?;
+        assert!(text.starts_with("# shared memory\n"));
+        assert!(text.trim_end().ends_with("- answers short"));
+        Ok(())
+    }
 }
