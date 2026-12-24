@@ -10,6 +10,7 @@ use provider::deepseek::DeepSeekLanguageModelProvider;
 
 pub mod extension;
 pub mod key_check;
+pub mod provider_facts;
 pub mod provider;
 mod settings;
 pub mod studio_bridge;

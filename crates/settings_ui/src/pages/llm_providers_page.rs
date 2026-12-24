@@ -14,7 +14,7 @@ use settings::{
 };
 use ui::{
     ButtonLink, Checkbox, ConfiguredApiCard, ContextMenu, Divider, DividerColor, DropdownMenu,
-    DropdownStyle, IconPosition, ToggleState, prelude::*,
+    DropdownStyle, IconPosition, Indicator, ToggleState, prelude::*,
 };
 
 use crate::SettingsWindow;
@@ -27,6 +27,7 @@ pub(crate) fn render_llm_providers_page(
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     let providers = LanguageModelRegistry::read_global(cx).visible_providers();
+    let overview = render_connections_overview(&providers, cx);
 
     v_flex()
         .id("llm-providers-page")
@@ -35,6 +36,7 @@ pub(crate) fn render_llm_providers_page(
         .pb_16()
         .track_scroll(scroll_handle)
         .overflow_y_scroll()
+        .child(overview)
         .children(
             providers
                 .iter()
@@ -45,6 +47,166 @@ pub(crate) fn render_llm_providers_page(
                 .collect::<Vec<_>>(),
         )
         .into_any_element()
+}
+
+/// Every connected provider at a glance: whether its key works, how many
+/// models it offers, when noah last heard from it, where prompts go and what
+/// it cost this month.
+fn render_connections_overview(
+    providers: &[Arc<dyn LanguageModelProvider>],
+    cx: &mut Context<SettingsWindow>,
+) -> AnyElement {
+    let spend = agent::trust::month_spend_by_provider(cx);
+    let rows = providers
+        .iter()
+        .filter_map(|provider| {
+            let name = provider.name().0;
+            let check = language_models::key_check::summary(&name, cx);
+            if check.is_none() && !provider.is_authenticated(cx) {
+                return None;
+            }
+            let model_count = provider.provided_models(cx).len();
+            let spent = spend.get(provider.id().0.as_ref()).copied();
+            Some(render_connection_row(provider, check, model_count, spent))
+        })
+        .collect::<Vec<_>>();
+    let nothing_connected = rows.is_empty();
+
+    v_flex()
+        .pt_4()
+        .gap_1p5()
+        .child(
+            v_flex()
+                .w_full()
+                .gap_1p5()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(Icon::new(IconName::SignalHigh).color(Color::Muted))
+                        .child(
+                            Label::new("Connections")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .buffer_font(cx),
+                        ),
+                )
+                .child(Divider::horizontal().color(DividerColor::BorderFaded)),
+        )
+        .when(nothing_connected, |this| {
+            this.child(
+                Label::new(
+                    "Nothing is connected yet. Paste a key for a provider below, or start \
+                     Ollama or LM Studio for models that run on this computer.",
+                )
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+            )
+        })
+        .children(rows)
+        .when(!nothing_connected, |this| {
+            this.child(
+                Label::new(
+                    "Where prompts go is taken from each company's published terms as of \
+                     2026. Terms change: check them before trusting a provider with private \
+                     code. Spend counts models whose prices noah knows.",
+                )
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_connection_row(
+    provider: &Arc<dyn LanguageModelProvider>,
+    check: Option<(ApiKeyStatus, Option<std::time::Instant>)>,
+    model_count: usize,
+    spent: Option<f64>,
+) -> AnyElement {
+    let name = provider.name().0;
+    let checked_at = check.as_ref().and_then(|(_, checked_at)| *checked_at);
+    let (status_text, color): (SharedString, Color) = match check.map(|(status, _)| status) {
+        // Custom and local providers aren't tested on their own; their first
+        // chat is the test.
+        None => (
+            "Set up. noah doesn't test this one on its own; a chat will show whether it works."
+                .into(),
+            Color::Muted,
+        ),
+        Some(ApiKeyStatus::Checking) => ("Checking the key…".into(), Color::Muted),
+        Some(ApiKeyStatus::Working(message)) => (message, Color::Success),
+        Some(ApiKeyStatus::Failed(message)) => (message, Color::Error),
+        Some(ApiKeyStatus::Unsure(message)) => (message, Color::Warning),
+    };
+    let mut facts = vec![format!(
+        "{model_count} model{}",
+        if model_count == 1 { "" } else { "s" }
+    )];
+    if let Some(checked_at) = checked_at {
+        facts.push(format!("checked {}", how_long_ago(checked_at.elapsed())));
+    }
+    if let Some(spent) = spent.filter(|spent| *spent > 0.0) {
+        facts.push(format!("{} this month", dollars(spent)));
+    }
+    let destination = match language_models::provider_facts::data_destination(&name) {
+        Some(destination) => format!("Prompts go to {}: {}.", destination.place, destination.data),
+        None => format!("Where {name} keeps prompts: see its terms."),
+    };
+    let icon = match provider.icon() {
+        IconOrSvg::Svg(path) => Icon::from_external_svg(path),
+        IconOrSvg::Icon(icon) => Icon::new(icon),
+    }
+    .size(IconSize::Small)
+    .color(Color::Muted);
+
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap_2()
+        .py_1()
+        .child(div().pt(px(5.)).child(Indicator::dot().color(color)))
+        .child(
+            v_flex()
+                .min_w_0()
+                .flex_1()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(icon)
+                        .child(Label::new(name))
+                        .child(
+                            Label::new(facts.join(" · "))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        ),
+                )
+                .child(Label::new(status_text).size(LabelSize::Small).color(color))
+                .child(
+                    Label::new(destination)
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                ),
+        )
+        .into_any_element()
+}
+
+fn how_long_ago(elapsed: std::time::Duration) -> String {
+    let minutes = elapsed.as_secs() / 60;
+    match minutes {
+        0 => "just now".to_string(),
+        1..=59 => format!("{minutes} min ago"),
+        _ => format!("{} h ago", minutes / 60),
+    }
+}
+
+fn dollars(amount: f64) -> String {
+    if amount < 0.01 {
+        "under $0.01".to_string()
+    } else {
+        format!("${amount:.2}")
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

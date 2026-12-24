@@ -5,7 +5,7 @@
 //! when any key has stopped working without asking each provider in turn.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use collections::HashMap;
 use futures::AsyncReadExt as _;
@@ -50,6 +50,9 @@ struct Entry {
     /// The provider's state, told whenever the result changes so its
     /// settings redraw.
     owner: Option<EntityId>,
+    /// When the provider last gave an answer, for showing how fresh the
+    /// status is.
+    checked_at: Option<Instant>,
     _task: Option<Task<()>>,
 }
 
@@ -130,6 +133,7 @@ impl KeyChecks {
             entry.status = ApiKeyStatus::Unsure(
                 format!("Offline mode is on, so noah doesn't contact {provider}.").into(),
             );
+            entry.checked_at = None;
             entry._task = None;
         } else {
             entry.status = ApiKeyStatus::Checking;
@@ -177,6 +181,7 @@ pub(crate) fn watch(
                 status: ApiKeyStatus::Checking,
                 probe: Some(probe),
                 owner: Some(owner),
+                checked_at: None,
                 _task: None,
             },
         );
@@ -194,20 +199,25 @@ pub(crate) fn report(provider: &'static str, status: Option<ApiKeyStatus>, cx: &
         let provider_name = SharedString::new_static(provider);
         let changed = match status {
             Some(status) => {
-                let changed = key_checks
-                    .entries
-                    .get(&provider_name)
-                    .is_none_or(|entry| !same_status(&entry.status, &status));
+                let previous = key_checks.entries.get(&provider_name);
+                let changed = previous.is_none_or(|entry| !same_status(&entry.status, &status));
+                let checked_at = if matches!(status, ApiKeyStatus::Checking) {
+                    previous.and_then(|entry| entry.checked_at)
+                } else {
+                    Some(Instant::now())
+                };
                 key_checks.entries.insert(
                     provider_name,
                     Entry {
                         status,
                         probe: None,
                         owner: None,
+                        checked_at,
                         _task: None,
                     },
                 );
-                changed
+                // A fresh answer that says the same still moves the time on.
+                changed || checked_at.is_some()
             }
             None => key_checks.entries.remove(&provider_name).is_some(),
         };
@@ -215,6 +225,17 @@ pub(crate) fn report(provider: &'static str, status: Option<ApiKeyStatus>, cx: &
             cx.notify();
         }
     });
+}
+
+/// What noah last learned about a provider's key, and when, by the
+/// provider's name.
+pub fn summary(provider: &str, cx: &App) -> Option<(ApiKeyStatus, Option<Instant>)> {
+    let key_checks = key_checks(cx)?;
+    key_checks
+        .read(cx)
+        .entries
+        .get(provider)
+        .map(|entry| (entry.status.clone(), entry.checked_at))
 }
 
 pub(crate) fn status(provider: &'static str, cx: &App) -> Option<ApiKeyStatus> {
@@ -254,6 +275,7 @@ fn spawn_check(
             let updated = this.update(cx, |key_checks, cx| {
                 if let Some(entry) = key_checks.entries.get_mut(&provider) {
                     entry.status = status;
+                    entry.checked_at = Some(Instant::now());
                     if let Some(owner) = entry.owner {
                         notify_owner(owner, cx);
                     }

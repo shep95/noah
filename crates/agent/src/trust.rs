@@ -51,6 +51,9 @@ pub struct TrustState {
     month_spend: Option<(String, f64)>,
     /// Spend per thread id, loaded from the spend log on first use.
     thread_spend: HashMap<String, f64>,
+    /// This month's spend per provider id, loaded from the spend log on
+    /// first use.
+    provider_spend: Option<(String, HashMap<String, f64>)>,
     /// What the trust layer knows about each thread, noted as its tools run.
     threads: HashMap<EntityId, ThreadTrust>,
     /// Parsed `.noah/permissions.yaml` files, re-read when they change.
@@ -389,6 +392,25 @@ pub fn month_spend(cx: &mut App) -> f64 {
     }
 }
 
+/// Dollars spent on each provider this month, by provider id.
+pub fn month_spend_by_provider(cx: &mut App) -> HashMap<String, f64> {
+    let month = current_month();
+    let state = cx.default_global::<TrustState>();
+    match &state.provider_spend {
+        Some((cached_month, totals)) if *cached_month == month => totals.clone(),
+        _ => {
+            let mut totals = HashMap::default();
+            for entry in noah_trust::cost::read(&spend_log_path()) {
+                if entry.time.starts_with(&month) {
+                    *totals.entry(entry.provider).or_insert(0.0) += entry.usd;
+                }
+            }
+            state.provider_spend = Some((month, totals.clone()));
+            totals
+        }
+    }
+}
+
 /// Adds what a completion cost to this month's spend, for models whose
 /// provider publishes prices.
 pub fn record_spend(
@@ -411,6 +433,11 @@ pub fn record_spend(
     let usd = pricing.cost(input_tokens, output_tokens);
     let total = month_spend(cx) + usd;
     cx.default_global::<TrustState>().month_spend = Some((current_month(), total));
+    let mut provider_totals = month_spend_by_provider(cx);
+    *provider_totals
+        .entry(model.provider_id().0.to_string())
+        .or_insert(0.0) += usd;
+    cx.default_global::<TrustState>().provider_spend = Some((current_month(), provider_totals));
     let thread_total = thread_spend(&thread, cx) + usd;
     cx.default_global::<TrustState>()
         .thread_spend

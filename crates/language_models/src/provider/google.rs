@@ -64,7 +64,7 @@ pub struct GoogleLanguageModelProvider {
     state: Entity<State>,
 }
 
-const KEY_CHECK_NAME: &str = "Google";
+const KEY_CHECK_NAME: &str = "Google AI";
 const KEY_PAGE: &str = "https://aistudio.google.com/app/apikey";
 
 pub struct State {

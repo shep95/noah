@@ -2020,6 +2020,9 @@ impl SettingsWindow {
             cx.notify();
         })
         .detach();
+        if let Some(key_checks) = language_models::key_check::key_checks(cx) {
+            cx.observe(&key_checks, |_, _, cx| cx.notify()).detach();
+        }
 
         cx.on_window_closed(|cx, _window_id| {
             if let Some(existing_window) = cx
