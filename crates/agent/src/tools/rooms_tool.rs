@@ -1117,6 +1117,234 @@ fn describe_checks(checks: &[Check]) -> String {
         .join("\n")
 }
 
+/// asherin.pages, where the person's documents, books and slideshows live,
+/// one folder each (`asherin.<name>`). Use it to make a piece from work done
+/// elsewhere, such as a guide or a deck about the project you're in. Each
+/// piece is plain HTML and CSS that opens offline.
+///
+/// Actions: `guide` returns how pieces are made here (read it before making
+/// one); `list` names the pieces and their files; `read` returns one file of
+/// a `piece`; `write` saves `files` into a `piece`, making it if it's new and
+/// replacing only the files given.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PagesToolInput {
+    pub action: PagesAction,
+    /// The piece's name, such as "sample guide"; its folder is
+    /// `asherin.<name>` with the name in lowercase and dashes.
+    #[serde(default)]
+    pub piece: Option<String>,
+    /// For `read`: the file inside the piece, such as `index.html`.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// For `write`: the files to save, with paths inside the piece.
+    #[serde(default)]
+    pub files: Vec<PagesFile>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PagesAction {
+    Guide,
+    List,
+    Read,
+    Write,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PagesFile {
+    /// A path inside the piece, such as `index.html` or `assets/style.css`.
+    pub path: String,
+    pub content: String,
+}
+
+const PAGES_FILE_LIMIT: usize = 2 * 1024 * 1024;
+const PAGES_GUIDE: &str = include_str!("../../../../assets/shepherd/pages_guide.md");
+
+/// The folder for a piece called `name`, as the pages room names them.
+fn piece_folder_name(name: &str) -> Result<String> {
+    let mut slug = String::new();
+    for character in name.trim().trim_start_matches("asherin.").chars() {
+        if character.is_alphanumeric() {
+            slug.extend(character.to_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        anyhow::bail!("give the piece a name with letters or digits");
+    }
+    Ok(format!("asherin.{slug}"))
+}
+
+/// `path` inside a piece, refusing anything that would leave it.
+fn path_in_piece(path: &str) -> Result<PathBuf> {
+    let relative = Path::new(path.trim());
+    let mut clean = PathBuf::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(part) => clean.push(part),
+            std::path::Component::CurDir => {}
+            _ => anyhow::bail!("{path:?} must be a path inside the piece, like assets/style.css"),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        anyhow::bail!("give each file a path inside the piece, like index.html");
+    }
+    Ok(clean)
+}
+
+fn apply_to_pages(pages: &Path, input: &PagesToolInput) -> Result<String> {
+    let piece_folder = || -> Result<PathBuf> {
+        let piece = input.piece.as_deref().context("give the `piece` to use")?;
+        Ok(pages.join(piece_folder_name(piece)?))
+    };
+    match input.action {
+        PagesAction::Guide => Ok(PAGES_GUIDE.to_string()),
+        PagesAction::List => list_pieces(pages),
+        PagesAction::Read => {
+            let folder = piece_folder()?;
+            let path = folder.join(path_in_piece(
+                input.path.as_deref().unwrap_or("index.html"),
+            )?);
+            std::fs::read_to_string(&path)
+                .with_context(|| format!("couldn't read {}", path.display()))
+        }
+        PagesAction::Write => {
+            let folder = piece_folder()?;
+            if input.files.is_empty() {
+                anyhow::bail!("give the `files` to save");
+            }
+            let mut targets = Vec::with_capacity(input.files.len());
+            for file in &input.files {
+                if file.content.len() > PAGES_FILE_LIMIT {
+                    anyhow::bail!("{} is over 2 MB; split it into smaller files", file.path);
+                }
+                targets.push((folder.join(path_in_piece(&file.path)?), &file.content));
+            }
+            for (path, content) in &targets {
+                write_atomically(path, content)?;
+            }
+            let names: Vec<String> = input
+                .files
+                .iter()
+                .map(|file| file.path.trim().to_string())
+                .collect();
+            let mut summary = format!(
+                "saved {} in {}: {}",
+                plural(names.len(), "file"),
+                folder.display(),
+                names.join(", ")
+            );
+            let index = folder.join("index.html");
+            if index.exists() {
+                summary.push_str(&format!(
+                    ". preview it with the browser tool at file://{}",
+                    index.display()
+                ));
+            }
+            Ok(summary)
+        }
+    }
+}
+
+fn list_pieces(pages: &Path) -> Result<String> {
+    let entries = match std::fs::read_dir(pages) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok("asherin.pages has no pieces yet".to_string());
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("couldn't read {}", pages.display()));
+        }
+    };
+    let mut pieces = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !entry.file_type()?.is_dir() || !name.starts_with("asherin.") {
+            continue;
+        }
+        let mut files: Vec<String> = std::fs::read_dir(entry.path())?
+            .filter_map(|file| file.ok())
+            .map(|file| file.file_name().to_string_lossy().to_string())
+            .collect();
+        files.sort();
+        pieces.push(format!("{name}: {}", files.join(", ")));
+    }
+    if pieces.is_empty() {
+        return Ok("asherin.pages has no pieces yet".to_string());
+    }
+    pieces.sort();
+    Ok(pieces.join("\n"))
+}
+
+pub struct PagesTool;
+
+impl AgentTool for PagesTool {
+    type Input = PagesToolInput;
+    type Output = String;
+
+    const NAME: &'static str = "pages";
+
+    fn kind() -> acp::ToolKind {
+        acp::ToolKind::Edit
+    }
+
+    fn allow_in_restricted_mode() -> bool {
+        false
+    }
+
+    fn initial_title(
+        &self,
+        input: Result<Self::Input, serde_json::Value>,
+        _cx: &mut App,
+    ) -> SharedString {
+        match input {
+            Ok(input) => match (input.action, input.piece.as_deref()) {
+                (PagesAction::Guide, _) => "read how pages are made".into(),
+                (PagesAction::List, _) => "look at asherin.pages".into(),
+                (PagesAction::Read, Some(piece)) => format!("read {piece} in pages").into(),
+                (PagesAction::Write, Some(piece)) => format!("write {piece} in pages").into(),
+                _ => "pages".into(),
+            },
+            Err(_) => "pages".into(),
+        }
+    }
+
+    fn run(
+        self: Arc<Self>,
+        input: ToolInput<Self::Input>,
+        event_stream: ToolCallEventStream,
+        cx: &mut App,
+    ) -> Task<Result<Self::Output, Self::Output>> {
+        cx.spawn(async move |cx| {
+            let input = input.recv().await.map_err(|error| error.to_string())?;
+            if input.action == PagesAction::Write {
+                let piece = input
+                    .piece
+                    .as_deref()
+                    .ok_or_else(|| "give the `piece` to use".to_string())?;
+                let folder = piece_folder_name(piece).map_err(|error| error.to_string())?;
+                authorize(
+                    Self::NAME,
+                    format!(
+                        "save {} in asherin.pages/{folder}",
+                        plural(input.files.len(), "file")
+                    ),
+                    &event_stream,
+                    cx,
+                )
+                .await?;
+            }
+            let pages = paths::pages_directory();
+            cx.background_spawn(async move { apply_to_pages(&pages, &input) })
+                .await
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1204,6 +1432,61 @@ mod tests {
         assert!(app < api && api < storage, "{app} {api} {storage}");
         let lines = items.iter().filter(|item| item["kind"] == "line").count();
         assert_eq!(lines, 9, "three arrows, each a line and a two-stroke head");
+        Ok(())
+    }
+
+    #[test]
+    fn pieces_get_their_own_folder_and_stay_in_it() -> Result<()> {
+        assert_eq!(piece_folder_name("Sample Guide!")?, "asherin.sample-guide");
+        assert_eq!(piece_folder_name("asherin.deck")?, "asherin.deck");
+        assert!(piece_folder_name("  !! ").is_err());
+        assert!(path_in_piece("../notes.md").is_err());
+        assert!(path_in_piece("/etc/passwd").is_err());
+        assert_eq!(
+            path_in_piece("./assets/style.css")?,
+            PathBuf::from("assets/style.css")
+        );
+
+        let pages = tempfile::tempdir()?;
+        let write = PagesToolInput {
+            action: PagesAction::Write,
+            piece: Some("Sample Guide".to_string()),
+            path: None,
+            files: vec![
+                PagesFile {
+                    path: "index.html".to_string(),
+                    content: "<h1>sample</h1>".to_string(),
+                },
+                PagesFile {
+                    path: "assets/style.css".to_string(),
+                    content: "h1 { color: teal }".to_string(),
+                },
+            ],
+        };
+        let saved = apply_to_pages(pages.path(), &write)?;
+        assert!(saved.starts_with("saved 2 files in"), "{saved}");
+        assert!(
+            saved.contains("preview it with the browser tool"),
+            "{saved}"
+        );
+
+        let list = PagesToolInput {
+            action: PagesAction::List,
+            piece: None,
+            path: None,
+            files: Vec::new(),
+        };
+        assert_eq!(
+            apply_to_pages(pages.path(), &list)?,
+            "asherin.sample-guide: assets, index.html"
+        );
+        let read = PagesToolInput {
+            action: PagesAction::Read,
+            piece: Some("sample guide".to_string()),
+            path: None,
+            files: Vec::new(),
+        };
+        assert_eq!(apply_to_pages(pages.path(), &read)?, "<h1>sample</h1>");
         Ok(())
     }
 

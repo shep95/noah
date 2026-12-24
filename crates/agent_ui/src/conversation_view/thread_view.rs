@@ -4551,6 +4551,30 @@ impl ThreadView {
                             }),
                     )
                     .child(
+                        chip("home-draw-on-board", "draw on board", None)
+                            .tooltip(Tooltip::text(
+                                "shepherd draws this project's parts and how they connect",
+                            ))
+                            .on_click(|_, window, cx| {
+                                window
+                                    .dispatch_action(Box::new(zed_actions::DrawProjectOnBoard), cx)
+                            }),
+                    )
+                    .child(
+                        chip("home-make-guide", "make a guide", None)
+                            .tooltip(Tooltip::text("a guide to this project, in pages"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(zed_actions::MakeProjectGuide), cx)
+                            }),
+                    )
+                    .child(
+                        chip("home-make-deck", "make a deck", None)
+                            .tooltip(Tooltip::text("a slideshow about this project, in pages"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(zed_actions::MakeProjectDeck), cx)
+                            }),
+                    )
+                    .child(
                         chip("home-sources", "sources", None)
                             .tooltip(Tooltip::text("your project's files"))
                             .on_click(|_, window, cx| {

@@ -105,6 +105,12 @@ const TOOLS: &[ToolInfo] = &[
         regex_explanation: "Patterns are matched against a description of the change, for example `draw 3 shapes on the board`.",
     },
     ToolInfo {
+        id: "pages",
+        name: "Pages",
+        description: "Saving documents, books and slideshows in asherin.pages",
+        regex_explanation: "Patterns are matched against a description of the change, for example `save 2 files in asherin.pages/asherin.sample-guide`.",
+    },
+    ToolInfo {
         id: "ledger",
         name: "Ledger",
         description: "Sharing parts of asherin.ledger, your spending, with the model",

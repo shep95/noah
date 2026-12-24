@@ -231,6 +231,7 @@ tools! {
     FootprintTool,
     BrowserTool,
     BoardTool,
+    PagesTool,
     CodebaseTool,
     ComputerTool,
     CopyPathTool,

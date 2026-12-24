@@ -1352,6 +1352,7 @@
           "project_memory": true,
           "notepad": true,
           "board": true,
+          "pages": true,
           "ledger": true,
           "device": true,
           "rename_symbol": true,
@@ -1428,6 +1429,7 @@
           // spending and this computer's findings.
           "notepad": true,
           "board": true,
+          "pages": true,
           "ledger": true,
           "device": true,
           // Add-ons compute in noah's sandbox and are saved to ~/.noah/addons

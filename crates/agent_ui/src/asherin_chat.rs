@@ -44,6 +44,8 @@ const READING_GUIDE: &str = include_str!("../../../assets/shepherd/reading_guide
 const MANUAL_PROMPT: &str = include_str!("../../../assets/shepherd/manual_prompt.md");
 const BOARD_ARCHITECTURE_PROMPT: &str =
     include_str!("../../../assets/shepherd/board_architecture_prompt.md");
+const PAGES_GUIDE_PROMPT: &str = include_str!("../../../assets/shepherd/pages_guide_prompt.md");
+const PAGES_DECK_PROMPT: &str = include_str!("../../../assets/shepherd/pages_deck_prompt.md");
 const PROMPT_PROJECT_GUIDE: &str =
     include_str!("../../../assets/shepherd/prompt_project_guide.md");
 
@@ -130,7 +132,31 @@ pub fn init(cx: &mut App) {
             start_project_from_prompt(workspace, window, cx);
         });
         workspace.register_action(|workspace, _: &zed_actions::DrawProjectOnBoard, window, cx| {
-            draw_project_on_board(workspace, window, cx);
+            start_from_project(
+                workspace,
+                "draw which project on the board?",
+                BOARD_ARCHITECTURE_PROMPT,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &zed_actions::MakeProjectGuide, window, cx| {
+            start_from_project(
+                workspace,
+                "write a guide to which project?",
+                PAGES_GUIDE_PROMPT,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &zed_actions::MakeProjectDeck, window, cx| {
+            start_from_project(
+                workspace,
+                "make a deck about which project?",
+                PAGES_DECK_PROMPT,
+                window,
+                cx,
+            );
         });
         workspace.register_action(|_workspace, _: &zed_actions::WriteProjectManual, window, cx| {
             window.dispatch_action(
@@ -792,10 +818,13 @@ impl PickerDelegate for CodeProjectDelegate {
     }
 }
 
-/// Draws the architecture of this workspace's project on the board, or of a
-/// project the person picks when this is one of noah's own rooms.
-fn draw_project_on_board(
+/// Starts a shepherd thread with `prompt` in this workspace's project, or in
+/// one the person picks (asked with `question`) when this is one of noah's
+/// own rooms. The room tools, not the thread's folder, hold what it makes.
+fn start_from_project(
     workspace: &mut Workspace,
+    question: &str,
+    prompt: &'static str,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -807,35 +836,34 @@ fn draw_project_on_board(
         .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
         .filter(|root| !is_noah_room(root));
     match root {
-        Some(root) => start_board_drawing(
+        Some(root) => start_project_thread(
             CodeProjectChoice {
                 name: project_name(&root),
                 path: root,
             },
+            prompt,
             cx,
         ),
         None => pick_code_project(
             workspace,
-            "draw which project on the board?",
-            Box::new(start_board_drawing),
+            question,
+            Box::new(move |project, cx| start_project_thread(project, prompt, cx)),
             window,
             cx,
         ),
     }
 }
 
-/// Starts a shepherd thread in `project` that reads it and draws it on the
-/// board; the board tool, not this thread's folder, holds the drawing.
-fn start_board_drawing(project: CodeProjectChoice, cx: &mut App) {
+fn start_project_thread(project: CodeProjectChoice, prompt: &'static str, cx: &mut App) {
     cx.spawn(async move |cx| {
         with_project_panel(
             project.path,
-            |_workspace, panel, window, cx| {
+            move |_workspace, panel, window, cx| {
                 panel.update(cx, |panel, cx| {
                     panel.new_thread_with_content(
                         AgentInitialContent::ContentBlock {
                             blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(
-                                BOARD_ARCHITECTURE_PROMPT,
+                                prompt,
                             ))],
                             auto_submit: true,
                         },

@@ -2228,6 +2228,7 @@ impl Thread {
         self.add_tool(ProjectMemoryTool::new(self.project.clone()));
         self.add_tool(crate::NotepadTool);
         self.add_tool(crate::BoardTool);
+        self.add_tool(crate::PagesTool);
         self.add_tool(crate::LedgerTool);
         self.add_tool(crate::DeviceTool);
         self.add_tool(SaveAddonTool::new(self.project.clone()));

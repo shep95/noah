@@ -75,6 +75,12 @@ actions!(
         /// Has shepherd read the open project (or one you pick) and draw its
         /// parts and how they connect on asherin.board.
         DrawProjectOnBoard,
+        /// Has shepherd read the open project (or one you pick) and write a
+        /// guide to it in asherin.pages.
+        MakeProjectGuide,
+        /// Has shepherd read the open project (or one you pick) and make a
+        /// slideshow about it in asherin.pages.
+        MakeProjectDeck,
         /// Shows or hides the notepad: a pad that floats over noah's window,
         /// which you can drag anywhere and size as you like. It saves itself.
         ToggleNotes,
