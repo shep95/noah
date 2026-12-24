@@ -6,7 +6,6 @@ import { availableInstallers } from '@/lib/installers'
 import { breadcrumbs, pageMetadata } from '@/lib/seo'
 import { DEFAULT_LANGUAGE, dictionary, fill } from '@/lib/i18n'
 import { currentLanguage } from '@/lib/language'
-import { SCREEN_IMAGES } from '@/lib/screens'
 import './shots.css'
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -22,8 +21,8 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 const SCREENS = [
-  { file: 'editor', caption: 'the editor, over your wallpaper', alt: 'noah editor showing a Rust file' },
-  { file: 'shepherd', caption: 'shepherd: any provider, or a local model', alt: 'shepherd panel beside the code' },
+  { file: 'room', caption: 'the editor, over your wallpaper', alt: 'noah with shepherd beside the settings panel' },
+  { file: 'models', caption: 'shepherd: any provider, or a local model', alt: 'noah model provider settings' },
 ]
 
 function Steps({ installer }: { installer: Installer }) {
@@ -139,7 +138,7 @@ export default async function DownloadPage() {
           <div className="l-shots">
             {SCREENS.map((screen) => (
               <figure key={screen.file} className="l-shot">
-                <img src={SCREEN_IMAGES[screen.file]} alt={screen.alt} width={640} height={407} loading="lazy" decoding="async" />
+                <img src={`/screens/${screen.file}.jpg`} alt={screen.alt} width={1200} height={771} loading="lazy" decoding="async" />
                 <figcaption>{screen.caption}</figcaption>
               </figure>
             ))}

@@ -2,6 +2,7 @@ import {
   Barlow,
   Cormorant_Garamond,
   Instrument_Serif,
+  Inter,
   Italiana,
   JetBrains_Mono,
   Jost,
@@ -57,6 +58,8 @@ const seaDisplay = Cormorant_Garamond({
 })
 const seaBody = Lora({ subsets: ['latin'], style: ['normal', 'italic'], variable: '--font-sea-body', preload: false })
 
+const lilyBody = Inter({ subsets: ['latin'], weight: ['300', '400'], variable: '--font-lily-body' })
+
 /** Defines every look's font variables on <html>; app/landing.css picks them up per look. */
 export const lookFontVariables = [
   glitchDisplay,
@@ -71,6 +74,7 @@ export const lookFontVariables = [
   ringsBody,
   seaDisplay,
   seaBody,
+  lilyBody,
 ]
   .map((font) => font.variable)
   .join(' ')

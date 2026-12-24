@@ -41,10 +41,10 @@ export const TWITTER_HANDLE = '@house_ofasher'
 export const HOME_TITLE = 'noah — free ai code editor with shepherd, its agent'
 
 export const OG_IMAGE = {
-  url: '/og-image.jpg',
+  url: '/og-image.jpg?v=lily',
   width: 1200,
   height: 630,
-  alt: "noah — a shepherd for your code. download for windows, over a cabin in misty green hills",
+  alt: "noah, a free ai code editor with a shepherd for your code, over a water lily pond",
 }
 
 const ROBOTS: Metadata['robots'] = {
