@@ -152,6 +152,15 @@ pub(crate) fn room_actions(div: Div, cx: &mut Context<Workspace>) -> Div {
         },
     ))
     .on_action(
+        cx.listener(|workspace, _: &zed_actions::ToggleOffline, _window, cx| {
+            let offline = crate::OfflineMode::is_on(cx);
+            let fs = workspace.app_state().fs.clone();
+            settings::update_settings_file(fs, cx, move |settings, _| {
+                settings.agent.get_or_insert_default().offline = Some(!offline);
+            });
+        }),
+    )
+    .on_action(
         cx.listener(|workspace, _: &noah_capture::TakeScreenshot, window, cx| {
             workspace.take_screenshot(window, cx)
         }),
@@ -596,6 +605,8 @@ impl Workspace {
             noah_palette::rail_settings_text()
         };
 
+        // The rooms that need the network say so while offline mode is on.
+        let offline = crate::OfflineMode::is_on(cx);
         let room_entry =
             |room: Room, glyph: IconName, caption: &'static str, cx: &mut Context<Self>| {
                 let is_active = room == active_room
@@ -606,6 +617,9 @@ impl Workspace {
                 let label = noah_i18n::t(cx, room.label());
                 let tooltip_label: SharedString = match &badge {
                     Some(badge) => format!("{label} · {}", noah_i18n::t(cx, badge)).into(),
+                    None if offline && room == Room::Browser => {
+                        format!("{label} · needs the network, off while offline").into()
+                    }
                     None => label.into(),
                 };
                 rail_entry(
@@ -662,7 +676,11 @@ impl Workspace {
                     IconName::RoomPlugins,
                     "plugins",
                     plugins_here,
-                    "plugins",
+                    if offline {
+                        "plugins · need the network, off while offline"
+                    } else {
+                        "plugins"
+                    },
                     Box::new(zed_actions::Extensions::default()),
                 ))
             })

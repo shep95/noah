@@ -4083,8 +4083,9 @@ impl Thread {
                         _ => None,
                     })
                 }),
-            self.model()
-                .map(|model| crate::trust::ThreadModelInfo::new(model.as_ref(), context_tokens)),
+            self.model().map(|model| {
+                crate::trust::ThreadModelInfo::new(model.as_ref(), context_tokens, cx)
+            }),
             cx,
         );
         let tool_result = tool.run(tool_input, tool_event_stream, cx);

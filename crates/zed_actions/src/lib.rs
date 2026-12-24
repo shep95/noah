@@ -89,6 +89,10 @@ actions!(
         /// Silent mode: nothing interrupts. No popups, badges or sounds;
         /// what needs an answer waits in mission control.
         ToggleSilentMode,
+        /// Offline mode: nothing leaves this computer. shepherd uses only
+        /// models running here, and the web tools, the browser room, updates
+        /// and plugins stop until you turn it off.
+        ToggleOffline,
         /// Shows the open file (HTML, SVG, PDF or an image) in the browser
         /// room and reloads it each time the file is saved.
         PreviewFileInBrowser,

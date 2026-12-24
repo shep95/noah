@@ -139,6 +139,8 @@ pub fn init(cx: &mut App) {
                         .items()
                         .find_map(|item| item.downcast::<ExtensionsPage>());
 
+                    // A room in front of the editor would hide the page.
+                    workspace.leave_rooms(window, cx);
                     if let Some(existing) = existing {
                         existing.update(cx, |extensions_page, cx| {
                             if provides_filter.is_some() {
@@ -910,6 +912,9 @@ impl ExtensionsPage {
 
         let message = if self.is_fetching_extensions {
             "Loading extensions…"
+        } else if self.fetch_failed && project::OfflineMode::is_on(cx) {
+            "Offline mode is on, so noah doesn't reach the plugin catalog. Plugins you've \
+             installed keep working; turn offline mode off in Quick Access to browse for more."
         } else if self.fetch_failed {
             "Couldn't reach Zed's plugin catalog at zed.dev. Plugins you've installed keep \
              working; to add one without the catalog, use Install Dev Extension with its folder."

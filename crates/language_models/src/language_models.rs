@@ -39,6 +39,48 @@ use crate::provider::x_ai::XAiLanguageModelProvider;
 use crate::provider::x_ai_subscribed::XAiSubscribedProvider;
 pub use crate::settings::*;
 
+/// Whether a provider's models run on this computer, judged by the address
+/// noah sends requests to rather than by the provider's name: Ollama on
+/// another machine isn't local, and an OpenAI-compatible server on this one
+/// is. Offline mode allows only these.
+pub fn runs_on_this_computer(provider_id: &LanguageModelProviderId, cx: &App) -> bool {
+    let settings = AllLanguageModelSettings::get_global(cx);
+    let api_url = match provider_id.0.as_ref() {
+        "ollama" => Some(settings.ollama.api_url.as_str()),
+        "lmstudio" => Some(settings.lmstudio.api_url.as_str()),
+        "llama.cpp" => Some(settings.llama_cpp.api_url.as_str()),
+        id => settings
+            .openai_compatible
+            .get(id)
+            .map(|provider| provider.api_url.as_str())
+            .or_else(|| {
+                settings
+                    .anthropic_compatible
+                    .get(id)
+                    .map(|provider| provider.api_url.as_str())
+            }),
+    };
+    api_url.is_some_and(is_this_computer)
+}
+
+/// Whether `url` names this computer. An empty address is a local
+/// provider's default, which is always on this computer.
+fn is_this_computer(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback() || address.is_unspecified(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback() || address.is_unspecified(),
+        None => false,
+    }
+}
+
 pub fn init(user_store: Entity<UserStore>, client: Arc<Client>, cx: &mut App) {
     let credentials_provider = client.credentials_provider();
     key_check::init(client.http_client(), cx);
@@ -379,6 +421,28 @@ fn register_language_model_providers(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn knows_addresses_on_this_computer() {
+        for url in [
+            "",
+            "http://localhost:11434",
+            "http://LOCALHOST:1234/v1",
+            "http://127.0.0.1:8766/v1",
+            "http://[::1]:8080",
+            "http://0.0.0.0:8080",
+        ] {
+            assert!(super::is_this_computer(url), "{url}");
+        }
+        for url in [
+            "https://api.openai.com/v1",
+            "http://192.168.1.20:11434",
+            "http://localhost.example.com",
+            "not a url",
+        ] {
+            assert!(!super::is_this_computer(url), "{url}");
+        }
+    }
+
     use super::*;
     use anyhow::Result;
     use clock::FakeSystemClock;

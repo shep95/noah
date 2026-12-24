@@ -157,6 +157,9 @@ pub fn is_version_compatible(
     true
 }
 
+const OFFLINE_MESSAGE: &str =
+    "offline mode is on, and plugins come from the plugin registry on the network";
+
 pub struct ExtensionStore {
     pub proxy: Arc<ExtensionHostProxy>,
     pub builder: Arc<ExtensionBuilder>,
@@ -760,6 +763,9 @@ impl ExtensionStore {
     }
 
     pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if project::OfflineMode::is_on(cx) {
+            return;
+        }
         let task = self.fetch_extensions_with_update_available(cx);
         cx.spawn(async move |this, cx| Self::upgrade_extensions(this, task.await?, cx).await)
             .detach();
@@ -800,6 +806,9 @@ impl ExtensionStore {
         query: &[(&str, &str)],
         cx: &mut Context<ExtensionStore>,
     ) -> Task<Result<Vec<ExtensionMetadata>>> {
+        if project::OfflineMode::is_on(cx) {
+            return Task::ready(Err(anyhow!(OFFLINE_MESSAGE)));
+        }
         let url = self.http_client.build_zed_api_url(path, query);
         let http_client = self.http_client.clone();
         cx.spawn(async move |_, _| {
@@ -849,6 +858,9 @@ impl ExtensionStore {
         operation: ExtensionOperation,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        if project::OfflineMode::is_on(cx) {
+            return Task::ready(Err(anyhow!(OFFLINE_MESSAGE)));
+        }
         let extension_dir = self.installed_dir.join(extension_id.as_ref());
         let staging_dir = self.staging_dir.clone();
         let http_client = self.http_client.clone();

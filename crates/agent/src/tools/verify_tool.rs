@@ -94,9 +94,7 @@ fn choose_reviewer(
     let available: Vec<Arc<dyn LanguageModel>> = registry
         .available_models(cx)
         .filter(|model| {
-            !offline
-                || crate::trust::LOCAL_PROVIDERS
-                    .contains(&model.provider_id().0.to_lowercase().as_str())
+            !offline || language_models::runs_on_this_computer(&model.provider_id(), cx)
         })
         .collect();
     if let Some(configured) = configured

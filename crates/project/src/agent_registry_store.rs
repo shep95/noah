@@ -215,6 +215,14 @@ impl AgentRegistryStore {
             return;
         }
 
+        if crate::OfflineMode::is_on(cx) {
+            self.fetch_error = Some(
+                "offline mode is on, so the agent registry on the network isn't checked".into(),
+            );
+            cx.notify();
+            return;
+        }
+
         self.is_fetching = true;
         self.fetch_error = None;
         self.last_refresh = Some(Instant::now());

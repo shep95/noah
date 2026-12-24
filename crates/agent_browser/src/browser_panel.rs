@@ -452,6 +452,18 @@ impl BrowserPanel {
         let Some(browser) = AgentBrowser::global(cx) else {
             return;
         };
+        if let [command, url] = arguments.as_slice()
+            && command == "open"
+            && workspace::OfflineMode::is_on(cx)
+            && !stays_on_this_computer(url)
+        {
+            self.error = Some(
+                "offline mode is on, so the browser room opens only files and pages on this computer"
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         self.error = None;
         let command = browser.update(cx, |browser, cx| {
             browser.mark_person_driving();
@@ -1161,9 +1173,46 @@ impl Panel for BrowserPanel {
     }
 }
 
+/// Whether opening `url` needs nothing beyond this computer: a file, or a
+/// page served here, such as the app being previewed.
+fn stays_on_this_computer(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "file" | "about" | "data" => true,
+        "http" | "https" => match parsed.host() {
+            Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(address)) => address.is_loopback(),
+            Some(url::Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod watch_tests {
     use super::text_difference;
+
+    #[test]
+    fn only_local_pages_stay_on_this_computer() {
+        for url in [
+            "file:///home/person/site/index.html",
+            "http://localhost:3000/",
+            "http://127.0.0.1:8080/app",
+            "about:blank",
+        ] {
+            assert!(super::stays_on_this_computer(url), "{url}");
+        }
+        for url in [
+            "https://example.com",
+            "http://192.168.1.5/",
+            "localhost:3000",
+        ] {
+            assert!(!super::stays_on_this_computer(url), "{url}");
+        }
+    }
 
     #[test]
     fn differences_are_lines_that_came_or_went() {

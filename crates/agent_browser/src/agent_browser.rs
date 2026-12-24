@@ -22,6 +22,31 @@ pub const SESSION: &str = "noah";
 
 const DO_NOT_DE_ELEVATE: &str = "--do-not-de-elevate";
 
+/// Offline mode, copied from the settings for the commands that start the
+/// browser, which run away from the app.
+static OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// A proxy at a port nothing listens on stops pages and links from reaching
+// the network; Chromium always skips the proxy for this computer's own
+// addresses, so local files and previews still open.
+const OFFLINE_BROWSER_ARGUMENTS: [&str; 3] = [
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--proxy-server=http://127.0.0.1:9",
+];
+
+/// Adds `flag` to agent-browser's comma-separated browser arguments unless
+/// it is already there.
+fn add_browser_argument(arguments: &mut String, flag: &str) {
+    if arguments.split(',').any(|existing| existing.trim() == flag) {
+        return;
+    }
+    if !arguments.trim().is_empty() {
+        arguments.push(',');
+    }
+    arguments.push_str(flag);
+}
+
 const BINARY_NAME: &str = if cfg!(windows) {
     "agent-browser.exe"
 } else {
@@ -34,6 +59,23 @@ pub fn init(cx: &mut App) {
         person_driving: true,
     });
     cx.set_global(GlobalAgentBrowser(browser));
+    OFFLINE.store(
+        workspace::OfflineMode::is_on(cx),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    cx.observe_global::<settings::SettingsStore>(|cx| {
+        let offline = workspace::OfflineMode::is_on(cx);
+        let was_offline = OFFLINE.swap(offline, std::sync::atomic::Ordering::Relaxed);
+        // The browser reads its flags when it starts, so a running one is
+        // closed and the next page starts it the new way.
+        if offline != was_offline && find_binary().is_some() {
+            cx.background_spawn(async {
+                run_command(vec!["close".into()]).await.log_err();
+            })
+            .detach();
+        }
+    })
+    .detach();
     browser_panel::init(cx);
     prewarm(cx);
     // agent-browser keeps its browser running in the background between
@@ -129,18 +171,24 @@ async fn run_command(arguments: Vec<String>) -> Result<String> {
     {
         command.env("AGENT_BROWSER_EXECUTABLE_PATH", browser);
     }
+    let given_arguments = std::env::var("AGENT_BROWSER_ARGS").unwrap_or_default();
+    let mut browser_arguments = given_arguments.clone();
     if cfg!(windows) {
         // Chrome and Edge 138+ relaunch themselves de-elevated when started
         // from an elevated process. The first process exits with code 0, and
         // agent-browser reports "Chrome exited early" instead of waiting for
         // the relaunched one (vercel-labs/agent-browser#1406).
-        let mut browser_arguments = std::env::var("AGENT_BROWSER_ARGS").unwrap_or_default();
-        if !browser_arguments.contains(DO_NOT_DE_ELEVATE) {
-            if !browser_arguments.trim().is_empty() {
-                browser_arguments.push(',');
-            }
-            browser_arguments.push_str(DO_NOT_DE_ELEVATE);
+        add_browser_argument(&mut browser_arguments, DO_NOT_DE_ELEVATE);
+    }
+    if OFFLINE.load(std::sync::atomic::Ordering::Relaxed) {
+        // Left alone, the browser fetches component and safe-browsing
+        // updates in the background, which offline mode promises won't
+        // happen. The flags take effect when the browser starts.
+        for flag in OFFLINE_BROWSER_ARGUMENTS {
+            add_browser_argument(&mut browser_arguments, flag);
         }
+    }
+    if browser_arguments != given_arguments {
         command.env("AGENT_BROWSER_ARGS", browser_arguments);
     }
     let (status, stdout, stderr) = run_to_exit(&mut command, &binary).await?;

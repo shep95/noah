@@ -167,6 +167,7 @@ use util::{
     serde::default_true,
 };
 use uuid::Uuid;
+pub use project::OfflineMode;
 pub use workspace_settings::{
     AccessibleMode, AutosaveSetting, BottomDockLayout, EncodingDisplayOptions, FocusFollowsMouse,
     RestoreOnStartupBehavior, StatusBarSettings, TabBarSettings, WorkspaceSettings,

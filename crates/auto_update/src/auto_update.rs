@@ -452,6 +452,19 @@ impl AutoUpdater {
         if check_type.is_manual() {
             self.dismissed_status = None;
         }
+        // Offline mode promises nothing leaves this computer, and a look for
+        // a release would.
+        if workspace::OfflineMode::is_on(cx) {
+            if check_type.is_manual() {
+                self.status = AutoUpdateStatus::Errored {
+                    error: Arc::new(anyhow::anyhow!(
+                        "offline mode is on, and looking for a new release needs the network"
+                    )),
+                };
+            }
+            cx.notify();
+            return;
+        }
         if self.pending_poll.is_some() {
             if self.update_check_type == UpdateCheckType::Automatic {
                 self.update_check_type = check_type;

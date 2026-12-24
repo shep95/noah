@@ -1983,6 +1983,12 @@ fn release_line(cx: &mut App) -> (String, Color) {
             Color::Muted,
         );
     }
+    if workspace::OfflineMode::is_on(cx) {
+        return (
+            format!("noah {version} · offline mode is on, so noah doesn't look for updates"),
+            Color::Muted,
+        );
+    }
     match updater.status() {
         auto_update::AutoUpdateStatus::Checking => (
             format!("noah {version} · looking for a new release…"),

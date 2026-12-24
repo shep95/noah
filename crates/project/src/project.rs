@@ -1160,6 +1160,29 @@ impl settings::Settings for DisableAiSettings {
     }
 }
 
+/// Whether offline mode (`agent.offline`) is on, read here so the rooms, the
+/// updater and the registries can follow it without knowing about shepherd.
+#[derive(Clone, Copy, RegisterSetting)]
+pub struct OfflineMode(pub bool);
+
+impl settings::Settings for OfflineMode {
+    fn from_settings(content: &settings::SettingsContent) -> Self {
+        Self(
+            content
+                .agent
+                .as_ref()
+                .and_then(|agent| agent.offline)
+                .unwrap_or(false),
+        )
+    }
+}
+
+impl OfflineMode {
+    pub fn is_on(cx: &App) -> bool {
+        <Self as settings::Settings>::get_global(cx).0
+    }
+}
+
 impl DisableAiSettings {
     /// Returns whether AI is disabled for the given file.
     ///

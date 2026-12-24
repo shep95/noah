@@ -193,6 +193,13 @@ fn quick_access_page(cx: &App) -> SettingsPage {
             "Toggle",
             || Box::new(zed_actions::ToggleSilentMode),
         ),
+        SettingsPageItem::SectionHeader("Network"),
+        link(
+            "Offline Mode",
+            "Nothing leaves this computer: shepherd uses only models running here, and the web tools, the browser room (except local pages), updates and plugins stop. The status bar says offline while it's on.",
+            "Toggle",
+            || Box::new(zed_actions::ToggleOffline),
+        ),
     ];
 
     let pinned_sites = workspace::rail_apps::apps(cx);
@@ -9041,7 +9048,7 @@ fn ai_page(cx: &App) -> SettingsPage {
         items.extend([
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Offline Mode",
-                description: "Nothing leaves this machine: shepherd only uses local models (Ollama, LM Studio), and its web, browser and package-registry tools are switched off.",
+                description: "Nothing leaves this machine: shepherd only uses models running here (Ollama, LM Studio, llama.cpp, or a compatible server at a localhost address), its web, browser and package-registry tools are switched off, and the browser room, updates and plugins stop.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.offline"),

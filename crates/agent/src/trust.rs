@@ -37,10 +37,6 @@ const EXTERNAL_TOOLS: &[&str] = &["fetch", "search_web", "browser", "run_addon"]
 /// Tools that reach the network; offline mode switches them off.
 pub const NETWORK_TOOLS: &[&str] = &["fetch", "search_web", "browser"];
 
-/// Providers that run models on this machine, the only ones offline mode
-/// allows.
-pub const LOCAL_PROVIDERS: &[&str] = &["ollama", "lmstudio", "llama.cpp", "llamacpp"];
-
 #[derive(Default)]
 pub struct TrustState {
     checks: HashMap<EntityId, Vec<Check>>,
@@ -489,10 +485,9 @@ pub fn check_model_allowed(
     let settings = agent_settings::AgentSettings::get_global(cx);
     let offline = settings.offline;
     let budget = settings.monthly_budget_usd;
-    let provider = model.provider_id().0.to_lowercase();
-    if offline && !LOCAL_PROVIDERS.contains(&provider.as_str()) {
+    if offline && !language_models::runs_on_this_computer(&model.provider_id(), cx) {
         anyhow::bail!(
-            "offline mode is on, so nothing may leave this machine. Choose a local model (Ollama or LM Studio), or turn offline mode off in Settings > AI."
+            "offline mode is on, so nothing may leave this machine. Choose a model that runs on this computer (Ollama, LM Studio, llama.cpp, or a compatible server at a localhost address), or turn offline mode off."
         );
     }
     if let Some(budget) = budget
@@ -981,7 +976,7 @@ pub struct ThreadModelInfo {
 }
 
 impl ThreadModelInfo {
-    pub fn new(model: &dyn language_model::LanguageModel, context_tokens: u64) -> Self {
+    pub fn new(model: &dyn language_model::LanguageModel, context_tokens: u64, cx: &App) -> Self {
         Self {
             name: model.name().0.to_string(),
             pricing: model.price_per_million_tokens().map(|(input, output)| {
@@ -990,7 +985,7 @@ impl ThreadModelInfo {
                     output_per_million: output,
                 }
             }),
-            local: LOCAL_PROVIDERS.contains(&model.provider_id().0.to_lowercase().as_str()),
+            local: language_models::runs_on_this_computer(&model.provider_id(), cx),
             max_tokens: model.max_token_count(),
             context_tokens,
         }

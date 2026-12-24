@@ -215,6 +215,25 @@ impl StatusBar {
                         }),
                 )
             })
+            .when(crate::OfflineMode::is_on(cx), |this| {
+                this.child(
+                    div()
+                        .id("offline-mode")
+                        .px_1()
+                        .child(Label::new("offline").size(LabelSize::Small).color(Color::Muted))
+                        .tooltip(|_, cx| {
+                            Tooltip::with_meta(
+                                "offline mode is on",
+                                Some(&zed_actions::ToggleOffline),
+                                "shepherd uses only models on this computer; the web tools, the browser room, updates and plugins are off. click to turn it off.",
+                                cx,
+                            )
+                        })
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(zed_actions::ToggleOffline), cx)
+                        }),
+                )
+            })
             .children(self.left_items.iter().enumerate().map(|(index, item)| {
                 render_hideable_item("status-bar-left", index, item.as_ref(), cx)
             }))

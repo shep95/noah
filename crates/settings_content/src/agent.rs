@@ -376,9 +376,10 @@ pub struct AgentSettingsContent {
     ///
     /// Default: true
     pub canvas: Option<bool>,
-    /// Offline mode: shepherd only uses local models (Ollama, LM Studio) and
-    /// the web, browser and package-registry tools are switched off, so
-    /// nothing leaves this machine.
+    /// Offline mode: shepherd only uses models running on this computer
+    /// (judged by the address noah sends requests to), the web, browser and
+    /// package-registry tools are switched off, and the browser room, updates
+    /// and plugins stop, so nothing leaves this machine.
     ///
     /// Default: false
     pub offline: Option<bool>,
