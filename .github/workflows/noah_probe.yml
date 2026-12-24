@@ -1,22 +1,62 @@
-name: noah probe
+name: noah release health
 
-# The smallest possible job, to tell whether this account can start a
-# GitHub Actions runner at all. Safe to delete once a real workflow has run.
+# Checks every six hours that the release installed copies update from is
+# healthy: signed with noah's release key, not left behind by main, and every
+# installer matching its checksum. It checks the website and the GitHub
+# Release the updater falls back to. When either fails it opens an issue, or
+# comments on the one already open, so a broken release doesn't go unnoticed.
 
 on:
+  schedule:
+    - cron: "17 */6 * * *"
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+  issues: write
+
 jobs:
-  linux:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 45
     steps:
-      - run: echo "a linux runner started"
-  mac:
-    runs-on: macos-14
-    timeout-minutes: 5
-    steps:
-      - run: |
-          echo "a mac runner started"
-          uname -m
-          xcodebuild -version
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Website release
+        id: website
+        continue-on-error: true
+        run: script/check-release-health https://noah.asherin.com/downloads/latest.json 2>&1 | tee website.txt; exit "${PIPESTATUS[0]}"
+
+      - name: GitHub Release
+        id: github
+        continue-on-error: true
+        run: script/check-release-health "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json" 2>&1 | tee github.txt; exit "${PIPESTATUS[0]}"
+
+      - name: Report a failure as an issue
+        if: ${{ steps.website.outcome == 'failure' || steps.github.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="The noah release needs attention"
+          {
+            echo "The release health check found problems with the release installed copies of noah update from."
+            echo
+            echo "**Website** (noah.asherin.com, read first by the updater)"
+            echo '```'
+            cat website.txt
+            echo '```'
+            echo "**GitHub Release** (read when the website can't be)"
+            echo '```'
+            cat github.txt
+            echo '```'
+            echo "[This run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+          } > report.md
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number')"
+          if [[ -n "$existing" ]]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file report.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file report.md
+          fi
+          exit 1

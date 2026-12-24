@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Checks the release installed copies of noah update from, the way the
+# updater would: the manifest is signed with noah's release key, isn't older
+# than the last commit on main that should have produced a release, and every
+# installer it lists downloads with the checksum it claims. Prints each
+# finding and exits non-zero when any check fails.
+#
+# Usage: script/check-release-health [manifest-url]
+#   NOAH_RELEASE_PUBLIC_KEY_HEX  the key to check against (default: the committed one)
+#   NOAH_RELEASE_GRACE_HOURS     how long a release may take to follow main (default: 6)
+#   NOAH_RELEASE_SKIP_FRESHNESS  set to 1 to skip comparing with main (for a test manifest)
+# Needs curl, jq and OpenSSL 3.
+
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+manifest_url="${1:-https://noah.asherin.com/downloads/latest.json}"
+public_key_hex="${NOAH_RELEASE_PUBLIC_KEY_HEX:-$(tr -d ' \n' < crates/auto_update/release_public_key.txt)}"
+grace_hours="${NOAH_RELEASE_GRACE_HOURS:-6}"
+
+failures=()
+fail() {
+    failures+=("$1")
+    echo "✗ $1"
+}
+pass() {
+    echo "✓ $1"
+}
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+if ! curl -fsSL --max-time 60 "$manifest_url" -o "$work/latest.json"; then
+    fail "couldn't download the manifest at $manifest_url"
+elif ! jq -e '.build and .version and .assets and .signature' "$work/latest.json" > /dev/null 2>&1; then
+    fail "the manifest at $manifest_url isn't a noah release manifest"
+else
+    build="$(jq -r '.build' "$work/latest.json")"
+    version="$(jq -r '.version' "$work/latest.json")"
+    pass "read the manifest for build $build ($version)"
+
+    # The same text script/write-release-manifest signs and the updater checks.
+    {
+        printf 'noah-release\n%s\n%s\n' "$build" "$version"
+        jq -r '.assets | to_entries[] | "\(.key) \(.value.url) \(.value.sha256)"' "$work/latest.json" | LC_ALL=C sort
+    } > "$work/message"
+    jq -r '.signature' "$work/latest.json" | openssl base64 -d -A > "$work/signature"
+    # An ed25519 public key in DER is this fixed prefix and the 32 key bytes.
+    printf "$(printf '302a300506032b6570032100%s' "$public_key_hex" | sed 's/../\\x&/g')" > "$work/public.der"
+    if openssl pkeyutl -verify -pubin -keyform DER -inkey "$work/public.der" -rawin \
+        -in "$work/message" -sigfile "$work/signature" > /dev/null 2>&1; then
+        pass "the signature matches noah's release key"
+    else
+        fail "the manifest's signature doesn't match noah's release key, so every installed copy rejects it"
+    fi
+
+    if [[ "${NOAH_RELEASE_SKIP_FRESHNESS:-}" != "1" ]]; then
+        # The release workflow runs for every push to main except docs, so the
+        # newest such commit is the build that should be out.
+        expected="$(git log -1 --format=%ct origin/main -- . ':(exclude)*.md' ':(exclude)docs' 2>/dev/null || true)"
+        now="$(date +%s)"
+        if [[ -z "$expected" ]]; then
+            fail "couldn't read main's history to tell whether build $build is current"
+        elif (( build >= expected )); then
+            pass "build $build is the newest commit on main that should be released"
+        elif (( now - expected < grace_hours * 3600 )); then
+            pass "build $build is behind main, but main changed less than ${grace_hours}h ago"
+        else
+            behind_hours=$(( (expected - build) / 3600 ))
+            fail "build $build is ${behind_hours}h behind main's commit from $(date -u -d "@$expected" '+%Y-%m-%d %H:%M UTC'); the release workflow hasn't published since"
+        fi
+    fi
+
+    while IFS=$'\t' read -r key url sha256; do
+        if ! curl -fsSL --max-time 900 "$url" -o "$work/installer"; then
+            fail "$key: couldn't download $url"
+            continue
+        fi
+        actual="$(sha256sum "$work/installer" | cut -d' ' -f1)"
+        if [[ "$actual" == "$sha256" ]]; then
+            pass "$key: $(basename "$url") matches its checksum"
+        else
+            fail "$key: $(basename "$url") has checksum $actual, but the manifest says $sha256"
+        fi
+        rm -f "$work/installer"
+    done < <(jq -r '.assets | to_entries[] | "\(.key)\t\(.value.url)\t\(.value.sha256)"' "$work/latest.json")
+fi
+
+if (( ${#failures[@]} > 0 )); then
+    echo
+    echo "${#failures[@]} check(s) failed for $manifest_url"
+    exit 1
+fi
+echo
+echo "the release at $manifest_url is healthy"
