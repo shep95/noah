@@ -645,6 +645,14 @@ pub struct ThreadView {
     /// person sends the next message: commands run and how they ended,
     /// files touched, and what nobody checked.
     receipt: Option<Receipt>,
+    /// Files this conversation changed that no commit has carried yet.
+    uncommitted_changes: Vec<String>,
+    /// The commit the repository was on when this conversation last looked,
+    /// so a new commit is noticed once.
+    watched_head: Option<SharedString>,
+    /// Commits that carried this conversation's changes, newest last.
+    landed: Vec<LandedCommit>,
+    _git_watch: Option<Subscription>,
     /// A model from another family's view of the last reply, when asked.
     second_opinion: Option<SecondOpinionState>,
     /// The project's tour as a reading path with checkmarks, on an empty
@@ -1078,6 +1086,10 @@ impl ThreadView {
             _held_up_load: None,
             handoff: None,
             receipt: None,
+            uncommitted_changes: Vec::new(),
+            watched_head: None,
+            landed: Vec::new(),
+            _git_watch: None,
             second_opinion: None,
             tour: None,
             chat_room: Default::default(),
@@ -6112,6 +6124,7 @@ impl ThreadView {
     pub(crate) fn show_handoff_if_finished(&mut self, cx: &mut Context<Self>) {
         self.handoff = None;
         self.receipt = Receipt::from_entries(self.thread.read(cx).entries());
+        self.watch_for_commit(cx);
         let thread = self.thread.read(cx);
         let mut bundle_id = None;
         for entry in thread.entries().iter().rev() {
@@ -6165,6 +6178,162 @@ impl ThreadView {
         });
         self.set_flagged_claims(flagged, cx);
         cx.notify();
+    }
+
+    /// Remembers the files this turn changed and watches the repository, so
+    /// the commit that carries them shows on this conversation.
+    fn watch_for_commit(&mut self, cx: &mut Context<Self>) {
+        if let Some(receipt) = &self.receipt {
+            for file in &receipt.files {
+                push_unique(&mut self.uncommitted_changes, file.clone());
+            }
+        }
+        if self.uncommitted_changes.is_empty() || self._git_watch.is_some() {
+            return;
+        }
+        self.watched_head = self.changes_repository(cx).and_then(|repository| {
+            repository
+                .read(cx)
+                .head_commit
+                .as_ref()
+                .map(|commit| commit.sha.clone())
+        });
+        let Some(git_store) = self
+            .project
+            .upgrade()
+            .map(|project| project.read(cx).git_store().clone())
+        else {
+            return;
+        };
+        self._git_watch = Some(cx.subscribe(&git_store, |this, _, event, cx| {
+            if matches!(
+                event,
+                project::git_store::GitStoreEvent::RepositoryUpdated(..)
+            ) {
+                this.notice_commit(cx);
+            }
+        }));
+    }
+
+    fn changes_repository(&self, cx: &App) -> Option<Entity<project::git_store::Repository>> {
+        let project = self.project.upgrade()?;
+        let project = project.read(cx);
+        let file = self.uncommitted_changes.first()?;
+        let project_path = project.find_project_path(file, cx)?;
+        let (repository, _) = project
+            .git_store()
+            .read(cx)
+            .repository_and_path_for_project_path(&project_path, cx)?;
+        Some(repository)
+    }
+
+    fn notice_commit(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.project.upgrade() else {
+            return;
+        };
+        let Some(repository) = self.changes_repository(cx) else {
+            return;
+        };
+        let Some(head) = repository.read(cx).head_commit.clone() else {
+            return;
+        };
+        // The repository reports the new commit before it has refreshed the
+        // files' status, so every update after a commit looks again.
+        if self.watched_head.as_ref() == Some(&head.sha) {
+            return;
+        }
+        let project = project.read(cx);
+        let git_store = project.git_store().read(cx);
+        let (carried, still_changed): (Vec<String>, Vec<String>) =
+            self.uncommitted_changes.drain(..).partition(|file| {
+                project
+                    .find_project_path(file, cx)
+                    .and_then(|project_path| {
+                        git_store.repository_and_path_for_project_path(&project_path, cx)
+                    })
+                    .is_some_and(|(repository, repo_path)| {
+                        repository.read(cx).status_for_path(&repo_path).is_none()
+                    })
+            });
+        self.uncommitted_changes = still_changed;
+        if self.uncommitted_changes.is_empty() {
+            self._git_watch = None;
+        }
+        if carried.is_empty() {
+            return;
+        }
+        let short_sha: SharedString = head.sha.get(..7).unwrap_or(&head.sha).to_string().into();
+        match self.landed.last_mut() {
+            Some(landed) if landed.short_sha == short_sha => landed.files.extend(carried),
+            _ => self.landed.push(LandedCommit {
+                short_sha,
+                subject: head
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+                    .into(),
+                files: carried,
+            }),
+        }
+        cx.notify();
+    }
+
+    fn render_landed_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let landed = self.landed.last()?;
+        let colors = cx.theme().colors();
+        let files = landed.files.len();
+        Some(
+            h_flex()
+                .mx_3()
+                .mb_2()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .border_1()
+                .border_color(colors.border)
+                .rounded_md()
+                .bg(colors.elevated_surface_background)
+                .child(
+                    Icon::new(IconName::GitCommit)
+                        .size(IconSize::Small)
+                        .color(Color::Success),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            Label::new(format!(
+                                "landed in {} · {}",
+                                landed.short_sha, landed.subject
+                            ))
+                            .size(LabelSize::Small)
+                            .truncate(),
+                        )
+                        .child(
+                            Label::new(format!(
+                                "{files} file{} this conversation changed: {}",
+                                if files == 1 { "" } else { "s" },
+                                landed.files.join(", ")
+                            ))
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .truncate(),
+                        ),
+                )
+                .child(
+                    Button::new("dismiss-landed", "ok")
+                        .style(ButtonStyle::Subtle)
+                        .label_size(LabelSize::Small)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.landed.clear();
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Counts this thread's unverified claims in the title bar until the
@@ -6365,9 +6534,7 @@ impl ThreadView {
         let question = entries.get(last_user)?.to_markdown(cx);
         let answer: String = entries[last_user + 1..]
             .iter()
-            .filter(|entry| {
-                matches!(entry, acp_thread::AgentThreadEntry::AssistantMessage(..))
-            })
+            .filter(|entry| matches!(entry, acp_thread::AgentThreadEntry::AssistantMessage(..)))
             .map(|entry| entry.to_markdown(cx))
             .collect::<Vec<_>>()
             .join("\n");
@@ -6433,9 +6600,11 @@ impl ThreadView {
                         "asking a model from another family…".to_string(),
                         Color::Muted,
                     ),
-                    SecondOpinionState::Answered { reviewer, text } => {
-                        (format!("second opinion from {reviewer}"), text.clone(), Color::Default)
-                    }
+                    SecondOpinionState::Answered { reviewer, text } => (
+                        format!("second opinion from {reviewer}"),
+                        text.clone(),
+                        Color::Default,
+                    ),
                     SecondOpinionState::Failed(error) => (
                         "second opinion".to_string(),
                         format!("couldn't get one: {error}"),
@@ -6689,7 +6858,8 @@ impl ThreadView {
             .disabled(draft_is_empty)
             .tooltip(Tooltip::text("clear draft"))
             .on_click(cx.listener(|this, _, window, cx| {
-                this.message_editor.update(cx, |editor, cx| editor.clear(window, cx));
+                this.message_editor
+                    .update(cx, |editor, cx| editor.clear(window, cx));
                 this.message_editor.focus_handle(cx).focus(window, cx);
             }))
     }
@@ -13872,6 +14042,7 @@ impl Render for ThreadView {
                 |this, bar| this.child(bar),
             )
             .child(conversation)
+            .children(self.render_landed_card(cx))
             .children(self.render_handoff_card(cx))
             .children(self.render_receipt_card(cx))
             .children(self.render_second_opinion(cx))
@@ -14498,6 +14669,14 @@ pub(crate) enum CommandOutcome {
 pub(crate) struct ReceiptCommand {
     pub text: String,
     pub outcome: CommandOutcome,
+}
+
+/// A commit that carried files a conversation changed.
+#[derive(Debug, Clone)]
+struct LandedCommit {
+    short_sha: SharedString,
+    subject: SharedString,
+    files: Vec<String>,
 }
 
 /// What a turn did, read back from its own tool calls rather than from the

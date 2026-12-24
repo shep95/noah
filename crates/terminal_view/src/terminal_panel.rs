@@ -34,7 +34,9 @@ use workspace::{
     SwapPaneLeft, SwapPaneRight, SwapPaneUp, ToggleZoom, Workspace,
     dock::{DockPosition, Panel, PanelEvent, PanelHandle},
     item::SerializableItem,
-    move_active_item, pane,
+    move_active_item,
+    notifications::{NotificationId, simple_message_notification::MessageNotification},
+    pane,
 };
 
 use anyhow::{Result, anyhow};
@@ -87,6 +89,80 @@ pub struct TerminalPanel {
     deferred_tasks: HashMap<TaskId, Task<()>>,
     assistant_enabled: bool,
     active: bool,
+    /// The failed command last offered to shepherd, so one failure is
+    /// offered once.
+    offered_failure: Option<String>,
+    _failure_watch: Task<()>,
+}
+
+/// How often the terminal in front is read for a command that just failed.
+const FAILURE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+const FAILURE_LINES: usize = 60;
+
+struct FailedCommandNotification;
+
+/// A command the shell finished with error output, read back from the
+/// screen: an interactive shell doesn't report exit codes to noah.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedCommand {
+    /// The prompt line the command was typed on.
+    pub command: String,
+    /// The first line that reads as an error.
+    pub error: String,
+    /// The command and everything it printed.
+    pub transcript: String,
+}
+
+/// Finds a command that has finished (the shell shows its prompt again)
+/// and printed an error. The prompt line before it starts with the same
+/// prompt text, which is how the command's own output is told apart from
+/// the commands before it.
+pub fn failed_command(lines: &[String]) -> Option<FailedCommand> {
+    let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
+    let (prompt, before) = lines.split_last()?;
+    let prompt = prompt.trim();
+    let ends_like_prompt = ['$', '#', '%', '>', '❯']
+        .iter()
+        .any(|end| prompt.ends_with(*end));
+    if prompt.is_empty() || !ends_like_prompt {
+        return None;
+    }
+    let command_index = before
+        .iter()
+        .rposition(|line| line.starts_with(prompt) && line.len() > prompt.len())?;
+    let command = before.get(command_index)?;
+    let output = before.get(command_index + 1..)?;
+    let error = output.iter().find(|line| reads_as_error(line))?;
+    let mut transcript = vec![*command];
+    transcript.extend(output.iter().copied());
+    Some(FailedCommand {
+        command: command.to_string(),
+        error: error.trim().to_string(),
+        transcript: transcript.join("\n"),
+    })
+}
+
+fn reads_as_error(line: &str) -> bool {
+    let line = line.trim().to_lowercase();
+    const STARTS: [&str; 4] = [
+        "error",
+        "fatal",
+        "traceback (most recent call last)",
+        "npm err!",
+    ];
+    const CONTAINS: [&str; 9] = [
+        "error:",
+        "error[",
+        "command not found",
+        "no such file or directory",
+        "panicked at",
+        "permission denied",
+        "segmentation fault",
+        "test result: failed",
+        "is not recognized as",
+    ];
+    STARTS.iter().any(|start| line.starts_with(start))
+        || CONTAINS.iter().any(|text| line.contains(text))
 }
 
 impl TerminalPanel {
@@ -107,9 +183,71 @@ impl TerminalPanel {
             deferred_tasks: HashMap::default(),
             assistant_enabled: false,
             active: false,
+            offered_failure: None,
+            _failure_watch: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(FAILURE_CHECK_INTERVAL).await;
+                    if this
+                        .update(cx, |this, cx| this.offer_failed_command(cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }),
         };
         terminal_panel.apply_tab_bar_buttons(&terminal_panel.active_pane, cx);
         terminal_panel
+    }
+
+    /// The command that just failed in the terminal in front, if one did.
+    pub fn active_failed_command(&self, cx: &App) -> Option<FailedCommand> {
+        let terminal_view = self
+            .active_pane
+            .read(cx)
+            .active_item()?
+            .downcast::<crate::TerminalView>()?;
+        let lines = terminal_view
+            .read(cx)
+            .terminal()
+            .read(cx)
+            .last_n_non_empty_lines(FAILURE_LINES);
+        failed_command(&lines)
+    }
+
+    fn offer_failed_command(&mut self, cx: &mut Context<Self>) {
+        let Some(failure) = self.active_failed_command(cx) else {
+            return;
+        };
+        if self.offered_failure.as_ref() == Some(&failure.transcript) {
+            return;
+        }
+        self.offered_failure = Some(failure.transcript.clone());
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_notification(
+                NotificationId::unique::<FailedCommandNotification>(),
+                cx,
+                |cx| {
+                    cx.new(|cx| {
+                        MessageNotification::new(
+                            format!("the last command failed: {}", failure.error),
+                            cx,
+                        )
+                        .primary_message("hand it to shepherd")
+                        .primary_icon(IconName::RoomShepherd)
+                        .primary_on_click(|window, cx| {
+                            window.dispatch_action(
+                                Box::new(zed_actions::agent::HandFailedCommandToShepherd),
+                                cx,
+                            )
+                        })
+                    })
+                },
+            );
+        });
     }
 
     pub fn set_assistant_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1890,6 +2028,34 @@ impl RenderOnce for InlineAssistTabBarButton {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finds_the_command_that_just_failed() {
+        let lines = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+        let prompt = "root@vm:~/sample#";
+        let failed = super::failed_command(&lines(&format!(
+            "{prompt} ls\nsrc\n{prompt} cargo build --bogus\nerror: unexpected argument '--bogus' found\nUsage: cargo build\n{prompt} "
+        )))
+        .expect("a failure");
+        assert_eq!(failed.command, format!("{prompt} cargo build --bogus"));
+        assert_eq!(failed.error, "error: unexpected argument '--bogus' found");
+        assert!(failed.transcript.ends_with("Usage: cargo build"));
+        assert!(!failed.transcript.contains("src"));
+
+        // A command that printed no error, or one still running, is no failure.
+        assert_eq!(
+            super::failed_command(&lines(&format!(
+                "{prompt} cargo build --bogus\nerror: x\n{prompt} ls\nsrc\n{prompt}"
+            ))),
+            None
+        );
+        assert_eq!(
+            super::failed_command(&lines(&format!(
+                "{prompt} cargo build\nerror: x\n   Compiling foo"
+            ))),
+            None
+        );
+    }
+
     use std::num::NonZero;
 
     use super::*;

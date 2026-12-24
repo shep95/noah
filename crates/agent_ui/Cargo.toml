@@ -85,6 +85,7 @@ ordered-float.workspace = true
 parking_lot.workspace = true
 noah_board.workspace = true
 paths.workspace = true
+noah_device.workspace = true
 agent_browser.workspace = true
 picker.workspace = true
 platform_title_bar.workspace = true

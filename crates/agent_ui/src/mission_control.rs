@@ -7,7 +7,8 @@
 //! past work actually held up.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use acp_thread::{AgentThreadEntry, ThreadStatus, ToolCallStatus};
 use agent_settings::AgentSettings;
@@ -109,6 +110,45 @@ pub(crate) fn record_review_outcome(
 
 /// Timeline moments opened at once; "more" adds another page.
 const TIMELINE_PAGE: usize = 40;
+
+/// The device checks run system commands, so they're read far less often
+/// than the rest of the room.
+const DEVICE_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+fn dismissed_device_path() -> PathBuf {
+    paths::home_dir()
+        .join(".noah")
+        .join("device")
+        .join("dismissed.json")
+}
+
+fn read_dismissed_device() -> BTreeSet<String> {
+    std::fs::read_to_string(dismissed_device_path())
+        .ok()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+/// A warning is dismissed for as long as it stays the same warning: one
+/// that gets worse comes back.
+fn device_warning_key(check: &noah_device::checks::Check) -> String {
+    format!("{}:{:?}", check.id, check.status)
+}
+
+fn device_warnings() -> Vec<noah_device::checks::Check> {
+    let mut checks = noah_device::checks::run_security_checks();
+    checks.extend(noah_device::health::findings(
+        &noah_device::health::snapshot(),
+    ));
+    checks.retain(|check| {
+        matches!(
+            check.status,
+            noah_device::checks::Status::Bad | noah_device::checks::Status::Warning
+        )
+    });
+    checks.sort_by_key(|check| check.status != noah_device::checks::Status::Bad);
+    checks
+}
 
 fn latest_bundles(root: &Path, count: usize) -> Vec<(PathBuf, Bundle)> {
     let evidence_directory = project_files::path(root, project_files::EVIDENCE);
@@ -212,6 +252,12 @@ pub struct MissionControlPanel {
     message: Option<SharedString>,
     /// How many timeline moments are open; "more" extends it.
     timeline_shown: usize,
+    /// This computer's warnings, which wait in the decision queue until the
+    /// person looks at them or dismisses them.
+    device_warnings: Vec<noah_device::checks::Check>,
+    device_checked_at: Option<Instant>,
+    device_check: Option<Task<()>>,
+    dismissed_device: BTreeSet<String>,
     _ticker: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -277,6 +323,10 @@ impl MissionControlPanel {
             secret_names: read_secret_names(),
             message: None,
             timeline_shown: TIMELINE_PAGE,
+            device_warnings: Vec::new(),
+            device_checked_at: None,
+            device_check: None,
+            dismissed_device: read_dismissed_device(),
             _ticker: ticker,
             _subscriptions: Vec::new(),
         };
@@ -292,7 +342,46 @@ impl MissionControlPanel {
             .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
     }
 
+    fn refresh_device(&mut self, cx: &mut Context<Self>) {
+        let due = self
+            .device_checked_at
+            .is_none_or(|checked| checked.elapsed() >= DEVICE_CHECK_INTERVAL);
+        if !due || self.device_check.is_some() {
+            return;
+        }
+        self.device_checked_at = Some(Instant::now());
+        let warnings = cx.background_spawn(async move { device_warnings() });
+        self.device_check = Some(cx.spawn(async move |this, cx| {
+            let warnings = warnings.await;
+            this.update(cx, |this, cx| {
+                this.device_warnings = warnings;
+                this.device_check = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn dismiss_device_warning(&mut self, key: String, cx: &mut Context<Self>) {
+        self.dismissed_device.insert(key);
+        let path = dismissed_device_path();
+        let result = serde_json::to_string_pretty(&self.dismissed_device)
+            .map_err(anyhow::Error::from)
+            .and_then(|json| {
+                if let Some(directory) = path.parent() {
+                    std::fs::create_dir_all(directory)?;
+                }
+                std::fs::write(&path, json)?;
+                Ok(())
+            });
+        if let Err(error) = result {
+            self.message = Some(format!("couldn't save that: {error}").into());
+        }
+        cx.notify();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_device(cx);
         if self.refreshing.is_some() {
             return;
         }
@@ -622,13 +711,20 @@ impl MissionControlPanel {
         // Irreversible actions first: they are the decisions where attention
         // matters most, and everything else waits behind them anyway.
         decisions.sort_by_key(|decision| !decision.irreversible);
+        let device_warnings: Vec<_> = self
+            .device_warnings
+            .iter()
+            .filter(|check| !self.dismissed_device.contains(&device_warning_key(check)))
+            .cloned()
+            .collect();
+        let waiting = decisions.len() + device_warnings.len();
         v_flex()
             .child(Self::render_section_title(
                 "decisions waiting on you",
-                Some(if decisions.is_empty() {
+                Some(if waiting == 0 {
                     "none. anything your permission rules allow is answered for you".to_string()
                 } else {
-                    format!("{}", decisions.len())
+                    format!("{waiting}")
                 }),
             ))
             .children(decisions.into_iter().enumerate().map(|(index, decision)| {
@@ -665,6 +761,64 @@ impl MissionControlPanel {
                             })),
                     )
             }))
+            .children(
+                device_warnings
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, check)| Self::render_device_warning(index, check, cx)),
+            )
+    }
+
+    fn render_device_warning(
+        index: usize,
+        check: noah_device::checks::Check,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let key = device_warning_key(&check);
+        let title = format!("this computer: {}", check.title.to_lowercase());
+        h_flex()
+            .py_1()
+            .gap_2()
+            .child(
+                Indicator::dot().color(if check.status == noah_device::checks::Status::Bad {
+                    Color::Error
+                } else {
+                    Color::Warning
+                }),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        Label::new(title)
+                            .size(LabelSize::Small)
+                            .truncate(),
+                    )
+                    .child(
+                        Label::new(check.detail)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+            )
+            .child(
+                Button::new(("device-look", index), "look")
+                    .style(ButtonStyle::Filled)
+                    .label_size(LabelSize::Small)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(workspace::EnterDeviceRoom), cx)
+                    }),
+            )
+            .child(
+                Button::new(("device-dismiss", index), "dismiss")
+                    .style(ButtonStyle::Subtle)
+                    .label_size(LabelSize::Small)
+                    .tooltip(Tooltip::text("hide this until it changes"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dismiss_device_warning(key.clone(), cx)
+                    })),
+            )
     }
 
     fn render_evidence(&self, cx: &mut Context<Self>) -> impl IntoElement {

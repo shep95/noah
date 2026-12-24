@@ -555,6 +555,7 @@ dependencies = [
  "menu",
  "multi_buffer",
  "noah_board",
+ "noah_device",
  "noah_i18n",
  "noah_trust",
  "notifications",

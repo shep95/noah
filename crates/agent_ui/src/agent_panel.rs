@@ -696,6 +696,51 @@ pub fn init(cx: &mut App) {
                     },
                 )
                 .register_action(
+                    |workspace: &mut Workspace,
+                     _: &zed_actions::agent::HandFailedCommandToShepherd,
+                     window,
+                     cx| {
+                        let Some(failure) = workspace
+                            .panel::<terminal_view::terminal_panel::TerminalPanel>(cx)
+                            .and_then(|panel| panel.read(cx).active_failed_command(cx))
+                        else {
+                            return;
+                        };
+                        let Some(agent_panel) = workspace.panel::<AgentPanel>(cx) else {
+                            return;
+                        };
+                        if workspace.active_room(cx) != workspace::Room::Shepherd {
+                            workspace.enter_room(workspace::Room::Shepherd, window, cx);
+                        }
+                        agent_panel.update(cx, |_, cx| {
+                            cx.defer_in(window, move |panel, window, cx| {
+                                let Some(conversation_view) = panel.active_conversation_view()
+                                else {
+                                    return;
+                                };
+                                conversation_view.update(cx, |conversation_view, cx| {
+                                    conversation_view.insert_selection(
+                                        AgentContextSelection::Terminal(vec![failure.transcript]),
+                                        window,
+                                        cx,
+                                    );
+                                    if let Some(thread) = conversation_view.active_thread() {
+                                        thread.update(cx, |thread, cx| {
+                                            thread.active_editor(cx).update(cx, |editor, cx| {
+                                                editor.insert_text(
+                                                    "this command failed. what went wrong, and how do i fix it?",
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        });
+                                    }
+                                });
+                            });
+                        });
+                    },
+                )
+                .register_action(
                     |workspace: &mut Workspace, _: &AddSelectionToThread, window, cx| {
                         let Some(agent_panel) = workspace.panel::<AgentPanel>(cx) else {
                             return;
