@@ -68,11 +68,11 @@ export const metadata: Metadata = {
   formatDetection: { telephone: false, email: false, address: false },
   icons: {
     icon: [
-      { url: '/favicon.ico', sizes: 'any' },
-      { url: '/icon-192.png', sizes: '192x192', type: 'image/png' },
-      { url: '/icon.png', sizes: '512x512', type: 'image/png' },
+      { url: '/favicon.ico?v=lily', sizes: 'any' },
+      { url: '/icon-192.png?v=lily', sizes: '192x192', type: 'image/png' },
+      { url: '/icon.png?v=lily', sizes: '512x512', type: 'image/png' },
     ],
-    apple: '/apple-touch-icon.png',
+    apple: '/apple-touch-icon.png?v=lily',
   },
 }
 
