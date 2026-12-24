@@ -196,11 +196,64 @@ pub fn set_key_alerts(alerts: Vec<(SharedString, SharedString)>, cx: &mut App) {
     }
 }
 
+/// Where the studio page can reach noah to chat with the keys saved here.
+#[derive(Clone)]
+pub struct StudioBridgeAddress {
+    pub url: String,
+    pub token: String,
+}
+
+struct StudioBridge {
+    start: fn(&mut App) -> anyhow::Result<StudioBridgeAddress>,
+    address: Option<StudioBridgeAddress>,
+}
+
+impl gpui::Global for StudioBridge {}
+
+/// The bridge is started by whoever knows about AI providers, and only once
+/// the studio is first opened, so no port is open until then.
+pub fn set_studio_bridge(start: fn(&mut App) -> anyhow::Result<StudioBridgeAddress>, cx: &mut App) {
+    cx.set_global(StudioBridge {
+        start,
+        address: None,
+    });
+}
+
+fn studio_bridge_address(cx: &mut App) -> Option<StudioBridgeAddress> {
+    let bridge = cx.try_global::<StudioBridge>()?;
+    if let Some(address) = &bridge.address {
+        return Some(address.clone());
+    }
+    let start = bridge.start;
+    match start(cx) {
+        Ok(address) => {
+            cx.global_mut::<StudioBridge>().address = Some(address.clone());
+            Some(address)
+        }
+        Err(error) => {
+            log::error!("the studio can't use noah's keys: {error:#}");
+            None
+        }
+    }
+}
+
 pub fn open_studio(cx: &mut App) -> anyhow::Result<()> {
     let directory = paths::data_dir().join("studio");
     std::fs::create_dir_all(&directory)?;
     let file = directory.join("index.html");
     std::fs::write(&file, include_bytes!("noah_studio.html"))?;
+    // The page reads this file to find noah. It is rewritten every time, so
+    // a page left from an earlier run never points at an old port.
+    let bridge = studio_bridge_address(cx)
+        .map(|address| serde_json::json!({ "url": address.url, "token": address.token }))
+        .unwrap_or(serde_json::Value::Null);
+    let bridge_file = directory.join("bridge.js");
+    std::fs::write(&bridge_file, format!("window.noahBridge={bridge};\n"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&bridge_file, std::fs::Permissions::from_mode(0o600))?;
+    }
     let url = url::Url::from_file_path(file).map_err(|_| anyhow::anyhow!("invalid studio path"))?;
     cx.open_url(url.as_str());
     Ok(())

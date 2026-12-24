@@ -9855,6 +9855,7 @@ dependencies = [
  "settings",
  "sha2",
  "strum 0.28.0",
+ "tiny_http",
  "tokio",
  "ui",
  "ui_input",

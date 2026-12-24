@@ -12,6 +12,7 @@ pub mod extension;
 pub mod key_check;
 pub mod provider;
 mod settings;
+pub mod studio_bridge;
 
 pub use crate::extension::init_proxy as init_extension_proxy;
 

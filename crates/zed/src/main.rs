@@ -735,6 +735,16 @@ fn main() {
             })
             .detach();
         }
+        workspace::set_studio_bridge(
+            |cx| {
+                let address = language_models::studio_bridge::start(cx)?;
+                Ok(workspace::StudioBridgeAddress {
+                    url: address.url,
+                    token: address.token,
+                })
+            },
+            cx,
+        );
         acp_tools::init(cx);
         zed::telemetry_log::init(cx);
         zed::remote_debug::init(cx);
