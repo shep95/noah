@@ -1,7 +1,7 @@
 //! Where noah's releases are published, how a newer one is recognized, and
 //! the platform steps that install one in place.
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use futures_lite::AsyncReadExt as _;
 use http_client::HttpClientWithUrl;
 use release_channel::ReleaseChannel;
@@ -14,6 +14,12 @@ use std::path::{Path, PathBuf};
 
 /// The release manifest the website publishes next to the installers.
 const DEFAULT_MANIFEST_URL: &str = "https://noah.asherin.com/downloads/latest.json";
+/// Every release is also published on GitHub with a manifest of its own,
+/// signed with the same key, whose installers download from GitHub. It is
+/// read only when the website can't be, so one host going down doesn't stop
+/// updates.
+const MIRROR_MANIFEST_URL: &str =
+    "https://github.com/shep95/noah/releases/latest/download/latest.json";
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// More than any installer noah publishes; a download past this is cut off
 /// rather than left to fill the disk.
@@ -26,17 +32,27 @@ pub const DOWNLOAD_PAGE: &str = "https://noah.asherin.com/download";
 /// builds ignore it: whoever can set a process's environment could otherwise
 /// send noah's updater to an installer of their choosing.
 pub fn manifest_url(release_channel: Option<ReleaseChannel>) -> String {
-    manifest_url_from(release_channel, std::env::var("NOAH_UPDATE_URL").ok())
+    manifest_urls(release_channel).remove(0)
 }
 
-fn manifest_url_from(
+/// Where to read the release manifest, in the order to try them.
+fn manifest_urls(release_channel: Option<ReleaseChannel>) -> Vec<String> {
+    manifest_urls_from(release_channel, std::env::var("NOAH_UPDATE_URL").ok())
+}
+
+fn manifest_urls_from(
     release_channel: Option<ReleaseChannel>,
     override_url: Option<String>,
-) -> String {
+) -> Vec<String> {
     let override_allowed = cfg!(debug_assertions) || release_channel == Some(ReleaseChannel::Dev);
     match override_url {
-        Some(url) if override_allowed && !url.trim().is_empty() => url,
-        _ => DEFAULT_MANIFEST_URL.to_string(),
+        // A test manifest stands alone: falling back to the real release
+        // would hide that the test server isn't answering.
+        Some(url) if override_allowed && !url.trim().is_empty() => vec![url],
+        _ => vec![
+            DEFAULT_MANIFEST_URL.to_string(),
+            MIRROR_MANIFEST_URL.to_string(),
+        ],
     }
 }
 
@@ -129,9 +145,22 @@ pub async fn fetch_manifest(
     client: &HttpClientWithUrl,
     release_channel: Option<ReleaseChannel>,
 ) -> Result<Manifest> {
-    let url = manifest_url(release_channel);
+    let mut first_error = None;
+    for url in manifest_urls(release_channel) {
+        match fetch_manifest_from(client, &url).await {
+            Ok(manifest) => return Ok(manifest),
+            Err(error) => {
+                log::warn!("couldn't read the release manifest at {url}: {error:#}");
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    Err(first_error.unwrap_or_else(|| anyhow!("noah has nowhere to look for updates")))
+}
+
+async fn fetch_manifest_from(client: &HttpClientWithUrl, url: &str) -> Result<Manifest> {
     let mut response = client
-        .get(&url, Default::default(), true)
+        .get(url, Default::default(), true)
         .await
         .with_context(|| format!("couldn't reach {url}; check the internet connection"))?;
     ensure!(
@@ -424,17 +453,18 @@ mod tests {
     #[test]
     fn only_development_builds_honor_the_manifest_override() {
         let custom = || Some("http://localhost:8000/latest.json".to_string());
+        let release = vec![
+            DEFAULT_MANIFEST_URL.to_string(),
+            MIRROR_MANIFEST_URL.to_string(),
+        ];
         assert_eq!(
-            manifest_url_from(Some(ReleaseChannel::Dev), custom()),
-            "http://localhost:8000/latest.json"
+            manifest_urls_from(Some(ReleaseChannel::Dev), custom()),
+            vec!["http://localhost:8000/latest.json".to_string()]
         );
+        assert_eq!(manifest_urls_from(Some(ReleaseChannel::Dev), None), release);
         assert_eq!(
-            manifest_url_from(Some(ReleaseChannel::Dev), None),
-            DEFAULT_MANIFEST_URL
-        );
-        assert_eq!(
-            manifest_url_from(Some(ReleaseChannel::Dev), Some(" ".to_string())),
-            DEFAULT_MANIFEST_URL
+            manifest_urls_from(Some(ReleaseChannel::Dev), Some(" ".to_string())),
+            release
         );
         if !cfg!(debug_assertions) {
             for channel in [
@@ -443,7 +473,7 @@ mod tests {
                 Some(ReleaseChannel::Nightly),
                 None,
             ] {
-                assert_eq!(manifest_url_from(channel, custom()), DEFAULT_MANIFEST_URL);
+                assert_eq!(manifest_urls_from(channel, custom()), release);
             }
         }
     }

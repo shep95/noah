@@ -4,13 +4,16 @@ name: noah release
 # on their own. Three builds run side by side: the Linux packages and the
 # Windows installer on one Linux runner, and a macOS disk image on each of
 # an Apple Silicon and an Intel runner. A last job gathers them, signs the
-# manifest and pushes the files to the website.
+# manifest and pushes the files to the website. It also publishes them as a
+# GitHub Release of this repository, with a manifest of their own, which the
+# updater reads when the website can't be reached.
 #
 # Secrets this needs:
 #   NOAH_RELEASE_SIGNING_KEY  the release key, PEM text (script/generate-release-key)
 #   UNLOCKET_TOKEN            a token that can push to shep95/unlocket
 # Without them the builds still run and upload their installers as
-# artifacts; only the publish job is skipped.
+# artifacts and to the GitHub Release; only the website publish is skipped,
+# and without the signing key the GitHub Release has no manifest.
 
 on:
   workflow_dispatch: {}
@@ -153,6 +156,8 @@ jobs:
     needs: [linux-windows, mac]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: write
     env:
       # `secrets` cannot be read in a step's `if`, so their presence is
       # carried through the environment.
@@ -200,3 +205,27 @@ jobs:
           git add public/downloads lib/site.ts
           git commit -m "Publish noah build ${NOAH_BUILD} from ${GITHUB_SHA::7}" || exit 0
           git push
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${NOAH_BUILD}"
+          release="$(mktemp -d)"
+          cp dist/noah-* "$release"/
+          (cd "$release" && for file in noah-*; do sha256sum "$file" > "$file.sha256"; done)
+          if [[ -n "$NOAH_RELEASE_SIGNING_KEY" ]]; then
+            key="$(mktemp)"
+            printf '%s\n' "$NOAH_RELEASE_SIGNING_KEY" > "$key"
+            NOAH_RELEASE_SIGNING_KEY_FILE="$key" script/write-release-manifest "$release" \
+              "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
+            rm -f "$key"
+          fi
+          # A rerun of the same commit replaces the files instead of failing.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$tag" "$release"/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" "$release"/* --repo "$GITHUB_REPOSITORY" --latest \
+              --title "noah build ${NOAH_BUILD}" \
+              --notes "Built from ${GITHUB_SHA::7}. The same installers as noah.asherin.com/download; each .sha256 file holds its checksum."
+          fi
