@@ -911,7 +911,8 @@ impl ExtensionsPage {
         let message = if self.is_fetching_extensions {
             "Loading extensions…"
         } else if self.fetch_failed {
-            "Failed to load extensions. Please check your connection and try again."
+            "Couldn't reach Zed's plugin catalog at zed.dev. Plugins you've installed keep \
+             working; to add one without the catalog, use Install Dev Extension with its folder."
         } else {
             match self.filter {
                 ExtensionFilter::All => {
@@ -939,8 +940,10 @@ impl ExtensionsPage {
         };
 
         h_flex()
+            .w_full()
             .py_4()
             .gap_1p5()
+            .items_start()
             .when(self.fetch_failed, |this| {
                 this.child(
                     Icon::new(IconName::Warning)
@@ -948,7 +951,7 @@ impl ExtensionsPage {
                         .color(Color::Warning),
                 )
             })
-            .child(Label::new(message))
+            .child(div().flex_1().min_w_0().child(Label::new(message)))
     }
 
     fn update_settings(
@@ -1390,8 +1393,25 @@ impl Render for ExtensionsPage {
                         h_flex()
                             .w_full()
                             .gap_1p5()
+                            .flex_wrap()
                             .justify_between()
-                            .child(Headline::new("Extensions").size(HeadlineSize::Large))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(rems_from_px(200.))
+                                    .gap_0p5()
+                                    .child(Headline::new("Extensions").size(HeadlineSize::Large))
+                                    // noah has no catalog of its own; saying
+                                    // so explains why this page needs zed.dev.
+                                    .child(
+                                        Label::new(
+                                            "From Zed's public catalog at zed.dev. Once \
+                                             installed, a plugin runs on your computer.",
+                                        )
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                    ),
+                            )
                             .child(
                                 Button::new("install-dev-extension", "Install Dev Extension")
                                     .style(ButtonStyle::Outlined)
