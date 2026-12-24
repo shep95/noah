@@ -836,6 +836,16 @@ impl BrowserPanel {
                 }))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_watch(window, cx)))
             })
+            .child(
+                IconButton::new("browser-see-it-working", IconName::Check)
+                    .icon_size(IconSize::Small)
+                    .tooltip(Tooltip::text(
+                        "see it working: shepherd runs your project, looks at it on a desktop and a phone, and compares it with .noah/design",
+                    ))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(zed_actions::SeeItWorking), cx)
+                    }),
+            )
             .when_some(self.pinnable_url(), |this, url| {
                 let pinned = workspace::rail_apps::is_pinned(&url, cx);
                 this.child(

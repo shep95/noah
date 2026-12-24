@@ -21,6 +21,9 @@ pub const PREFERENCES: &str = "preferences.md";
 pub const MAP: &str = "map.md";
 pub const TOUR: &str = "tour.md";
 pub const EVIDENCE: &str = "evidence";
+/// Pictures of how the project should look (mockups, approved screens);
+/// "see it working" compares the running app against them.
+pub const DESIGN: &str = "design";
 pub const PROVENANCE: &str = "provenance.jsonl";
 pub const CALIBRATION: &str = "calibration.jsonl";
 pub const QUARANTINE: &str = "quarantine.jsonl";

@@ -46,6 +46,8 @@ const BOARD_ARCHITECTURE_PROMPT: &str =
     include_str!("../../../assets/shepherd/board_architecture_prompt.md");
 const PAGES_GUIDE_PROMPT: &str = include_str!("../../../assets/shepherd/pages_guide_prompt.md");
 const PAGES_DECK_PROMPT: &str = include_str!("../../../assets/shepherd/pages_deck_prompt.md");
+const SEE_IT_WORKING_PROMPT: &str =
+    include_str!("../../../assets/shepherd/see_it_working_prompt.md");
 const PROMPT_PROJECT_GUIDE: &str =
     include_str!("../../../assets/shepherd/prompt_project_guide.md");
 
@@ -145,6 +147,15 @@ pub fn init(cx: &mut App) {
                 workspace,
                 "write a guide to which project?",
                 PAGES_GUIDE_PROMPT,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &zed_actions::SeeItWorking, window, cx| {
+            start_from_project(
+                workspace,
+                "see which project working?",
+                SEE_IT_WORKING_PROMPT,
                 window,
                 cx,
             );

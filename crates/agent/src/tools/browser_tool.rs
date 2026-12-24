@@ -4,10 +4,11 @@ use agent_browser::AgentBrowser;
 use agent_client_protocol::schema::v1 as acp;
 use anyhow::{Context as _, Result};
 use futures::FutureExt as _;
-use gpui::{App, AppContext as _, Task};
+use gpui::{App, AppContext as _, Entity, Task};
 use language_model::{
     LanguageModelImage, LanguageModelImageExt as _, LanguageModelToolResultContent,
 };
+use project::Project;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ui::SharedString;
@@ -59,6 +60,12 @@ pub struct BrowserToolInput {
     /// on a command line (a ref like `@e3`, a URL, text to type, a key).
     #[serde(default)]
     pub arguments: Vec<String>,
+    /// For `screenshot`: also keep the picture in the project as
+    /// `.noah/evidence/screens/<keep_as>.png`, so evidence can cite it as
+    /// `file:` and the person can open it. A short name, such as
+    /// `home-phone`.
+    #[serde(default)]
+    pub keep_as: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -247,7 +254,36 @@ fn truncate(mut text: String) -> String {
     text
 }
 
-pub struct BrowserTool;
+pub struct BrowserTool {
+    project: Entity<Project>,
+}
+
+impl BrowserTool {
+    pub fn new(project: Entity<Project>) -> Self {
+        Self { project }
+    }
+}
+
+/// Where a screenshot kept as `name` goes in the project at `root`.
+fn kept_screenshot_path(root: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    let mut slug = String::new();
+    for character in name.trim().trim_end_matches(".png").chars() {
+        if character.is_alphanumeric() {
+            slug.extend(character.to_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        return None;
+    }
+    Some(
+        noah_trust::project_files::path(root, noah_trust::project_files::EVIDENCE)
+            .join("screens")
+            .join(format!("{slug}.png")),
+    )
+}
 
 impl AgentTool for BrowserTool {
     type Input = BrowserToolInput;
@@ -289,6 +325,7 @@ impl AgentTool for BrowserTool {
         event_stream: ToolCallEventStream,
         cx: &mut App,
     ) -> Task<Result<Self::Output, Self::Output>> {
+        let project = self.project.clone();
         cx.spawn(async move |cx| {
             let input: BrowserToolInput = input
                 .recv()
@@ -406,6 +443,24 @@ impl AgentTool for BrowserTool {
                 };
                 return Ok(truncate(output).into());
             };
+            if let Some(name) = input.keep_as.as_deref() {
+                let kept = cx
+                    .update(|cx| crate::tools::evidence_tool::first_root(&project, cx))
+                    .and_then(|root| kept_screenshot_path(&root, name))
+                    .ok_or_else(|| {
+                        "couldn't keep the screenshot: give `keep_as` a name and open a project"
+                            .to_string()
+                    })?;
+                let source = path.clone();
+                cx.background_spawn(async move {
+                    if let Some(folder) = kept.parent() {
+                        std::fs::create_dir_all(folder)?;
+                    }
+                    std::fs::copy(&source, &kept).map(|_| ())
+                })
+                .await
+                .map_err(|error| format!("couldn't keep the screenshot: {error}"))?;
+            }
             let image = load_screenshot(&path, cx)
                 .await
                 .map_err(|error| format!("{error:#}"))?;
@@ -439,6 +494,24 @@ async fn load_screenshot(
 mod tests {
     use super::*;
 
+    #[test]
+    fn kept_screenshots_stay_in_the_evidence_folder() {
+        let root = std::path::Path::new("/work/sample");
+        assert_eq!(
+            kept_screenshot_path(root, "Home (phone).png"),
+            Some(std::path::PathBuf::from(
+                "/work/sample/.noah/evidence/screens/home-phone.png"
+            ))
+        );
+        assert_eq!(
+            kept_screenshot_path(root, "../../etc/passwd"),
+            Some(std::path::PathBuf::from(
+                "/work/sample/.noah/evidence/screens/etc-passwd.png"
+            ))
+        );
+        assert_eq!(kept_screenshot_path(root, " / "), None);
+    }
+
     fn input(action: BrowserAction, arguments: &[&str]) -> BrowserToolInput {
         BrowserToolInput {
             action,
@@ -446,6 +519,7 @@ mod tests {
                 .iter()
                 .map(|argument| argument.to_string())
                 .collect(),
+            keep_as: None,
         }
     }
 

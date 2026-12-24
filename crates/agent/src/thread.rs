@@ -2220,7 +2220,7 @@ impl Thread {
             environment.clone(),
         ));
         self.add_tool(WebSearchTool);
-        self.add_tool(BrowserTool);
+        self.add_tool(BrowserTool::new(self.project.clone()));
         self.add_tool(ComputerTool);
         self.add_tool(ModelFileTool);
         self.add_tool(EvidenceTool::new(self.project.clone()));

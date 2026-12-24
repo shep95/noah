@@ -9061,6 +9061,22 @@ fn ai_page(cx: &App) -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
+                title: "Browser Screenshots",
+                description: "Let shepherd take pictures of pages in the browser room and look at them, which \"see it working\" needs to compare the app with your design. Each picture goes to the model you're using, and shepherd asks before taking one.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("agent.browser_screenshots"),
+                    pick: |settings_content| {
+                        settings_content.agent.as_ref()?.browser_screenshots.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.agent.get_or_insert_default().browser_screenshots = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
                 title: "Full Access",
                 description: "shepherd never stops to ask: every edit, command, browser and screen action runs as approved, whatever the tool permission rules say. Wiping the disk or home folder is still refused, and each message can be restored. Also a switch in the shepherd panel's toolbar.",
                 field: Box::new(SettingField {

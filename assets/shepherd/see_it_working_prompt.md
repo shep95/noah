@@ -1,0 +1,9 @@
+See this project working, the way a person would, and tell me what you saw.
+
+- find how it runs: `.noah/app.json` (its `url`), the readme, the manifest's scripts. if it needs a server, start it with the terminal in the background and stop it when you're done. if it doesn't run in a browser, say so and run it the way it's meant to be used instead.
+- open it with the browser tool. take a screenshot at a desktop size (`set viewport 1280 800`) and on a phone (`set device "iPhone 14"`), and in dark mode if it has one. keep each with `keep_as` (`home-desktop`, `home-phone`, …) so they're saved in `.noah/evidence/screens/`. if screenshots are off, tell me that turning on "browser screenshots" in Settings > AI lets you see the screens, and carry on with `read` and `snapshot`.
+- try the main thing a person comes to do, step by step with `snapshot -i` and the refs it gives, and keep a screenshot of each step that matters.
+- look hard: errors on the page or in the terminal, broken or overlapping layout, text cut off or too faint to read, missing pictures, slow or stuck screens, anything that doesn't do what the readme or `.noah/spec.md` says.
+- compare with the design: open each picture in `.noah/design/` with read_file and set it beside your screenshot of the same screen. note where layout, spacing, colors, type or wording differ. if there's no design folder, compare with the spec and the readme, and say that a picture in `.noah/design/` would make the check sharper.
+- finish with the evidence tool: each finding as a claim backed by its screenshot (`file:.noah/evidence/screens/…`) or terminal run, and what you couldn't check.
+- then tell me in a short list: what works, what differs from the design, what's broken, each with where to look. don't change the code unless I ask; offer the fixes.

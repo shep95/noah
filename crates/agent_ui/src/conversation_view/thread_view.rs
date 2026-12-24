@@ -4551,6 +4551,15 @@ impl ThreadView {
                             }),
                     )
                     .child(
+                        chip("home-see-it-working", "see it working", None)
+                            .tooltip(Tooltip::text(
+                                "shepherd runs this project and checks it on a desktop and a phone",
+                            ))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(zed_actions::SeeItWorking), cx)
+                            }),
+                    )
+                    .child(
                         chip("home-draw-on-board", "draw on board", None)
                             .tooltip(Tooltip::text(
                                 "shepherd draws this project's parts and how they connect",

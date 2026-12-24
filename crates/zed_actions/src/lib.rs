@@ -81,6 +81,10 @@ actions!(
         /// Has shepherd read the open project (or one you pick) and make a
         /// slideshow about it in asherin.pages.
         MakeProjectDeck,
+        /// Has shepherd run the open project, look at it in the browser room
+        /// on a desktop and a phone, try its main path and compare it with
+        /// the pictures in .noah/design, keeping the screenshots as evidence.
+        SeeItWorking,
         /// Shows or hides the notepad: a pad that floats over noah's window,
         /// which you can drag anywhere and size as you like. It saves itself.
         ToggleNotes,
