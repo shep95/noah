@@ -43,9 +43,9 @@ export const INSTALLERS: Installer[] = [
     label: 'Windows 10 and 11 (64-bit)',
     file: 'noah-windows-x86_64.exe',
     format: 'installer (.exe)',
-    size: '76 MB',
+    size: '81 MB',
     requirement: 'windows 10+',
-    sha256: 'edeaec33e48e5690e41dedfc8396024a60d67e11496037b9df86d6892db174a8',
+    sha256: '9224dd1473da7f42d6595282af57fa476ccc4df0aba856b9f815176ac46fd7d6',
   },
   {
     platform: 'linux',
