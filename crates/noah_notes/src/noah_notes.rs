@@ -21,6 +21,9 @@ use workspace::{Workspace, WorkspaceSettings};
 
 /// Typing pauses this long before the file is written.
 const SAVE_DELAY: Duration = Duration::from_millis(600);
+/// How often the pad looks for changes made outside it, such as shepherd
+/// adding a note.
+const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
 const FLOATING_NAME: &str = "notes";
 const MIN_SIZE: Size<Pixels> = Size {
     width: px(220.0),
@@ -102,6 +105,7 @@ pub struct Notes {
     saving: bool,
     save: Option<Task<()>>,
     place: Option<Task<()>>,
+    _reload: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,8 +141,42 @@ impl Notes {
             saving: false,
             save: None,
             place: None,
+            _reload: Self::watch_file(window, cx),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Loads the file when it changed on disk, unless the person has typed
+    /// something not yet saved: their typing is kept and saved over it.
+    fn watch_file(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(RELOAD_INTERVAL).await;
+                let Ok(path) = this.read_with(cx, |this, _| this.path.clone()) else {
+                    return;
+                };
+                let on_disk = cx
+                    .background_spawn(async move { std::fs::read_to_string(&path) })
+                    .await;
+                let Ok(on_disk) = on_disk else {
+                    continue;
+                };
+                let updated = this.update_in(cx, |this, window, cx| {
+                    if this.saving || on_disk == this.written {
+                        return;
+                    }
+                    if this.editor.read(cx).text(cx) != this.written {
+                        return;
+                    }
+                    this.written = on_disk.clone();
+                    this.editor
+                        .update(cx, |editor, cx| editor.set_text(on_disk, window, cx));
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+        })
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {

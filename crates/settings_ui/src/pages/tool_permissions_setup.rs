@@ -93,6 +93,24 @@ const TOOLS: &[ToolInfo] = &[
         regex_explanation: "Patterns are matched against a description of the change, for example `remember in .noah/memory.md: tests run with script/test`.",
     },
     ToolInfo {
+        id: "notepad",
+        name: "Notepad",
+        description: "Adding to or rewriting your notepad",
+        regex_explanation: "Patterns are matched against a description of the change, for example `add to your notes: call the bank`.",
+    },
+    ToolInfo {
+        id: "board",
+        name: "Board",
+        description: "Drawing on, removing from or clearing asherin.board",
+        regex_explanation: "Patterns are matched against a description of the change, for example `draw 3 shapes on the board`.",
+    },
+    ToolInfo {
+        id: "ledger",
+        name: "Ledger",
+        description: "Sharing parts of asherin.ledger, your spending, with the model",
+        regex_explanation: "Patterns are matched against what is shared, for example `share your ledger's subscriptions with the model`.",
+    },
+    ToolInfo {
         id: "model_file",
         name: "Model File",
         description: "Editing AI model files' metadata and importing them into Ollama or LM Studio",
@@ -1439,6 +1457,8 @@ mod tests {
             "ask_user",
             // Reads shepherd's own brain; nothing to permit.
             "brain",
+            // Reads the device room's checks of this computer; nothing to permit.
+            "device",
             "cost_of",
             "explain_diff",
             "footprint",

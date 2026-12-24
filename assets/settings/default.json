@@ -1350,6 +1350,10 @@
           "model_file": true,
           "move_path": true,
           "project_memory": true,
+          "notepad": true,
+          "board": true,
+          "ledger": true,
+          "device": true,
           "rename_symbol": true,
           "read_file": true,
           "grep": true,
@@ -1386,6 +1390,8 @@
           "go_to_definition": true,
           "read_file": true,
           "grep": true,
+          "ledger": true,
+          "device": true,
           "run_addon": true,
           "brain": true,
           "cost_of": true,
@@ -1418,6 +1424,12 @@
           "footprint": true,
           "skill": true,
           "project_memory": true,
+          // The person's own rooms: their notes, their board, their
+          // spending and this computer's findings.
+          "notepad": true,
+          "board": true,
+          "ledger": true,
+          "device": true,
           // Add-ons compute in noah's sandbox and are saved to ~/.noah/addons
           // only after the person approves each one, so chat can make and
           // use them without touching a project.
