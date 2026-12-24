@@ -605,6 +605,7 @@ pub fn init(
     cx: &mut App,
 ) {
     agent::ThreadStore::init_global(cx);
+    language_model::set_spend_recorder(agent::trust::record_usage, cx);
     prompt_store::init(cx);
     mission_control::init(cx);
     asherin_chat::init(cx);
@@ -1026,6 +1027,7 @@ mod tests {
             verify_after_edits: false,
             monthly_budget_usd: None,
             thread_budget_usd: None,
+            model_prices: Default::default(),
             allowed_hosts: Vec::new(),
             model_parameters: vec![],
             auto_compact: agent_settings::AutoCompactSettings {

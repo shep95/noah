@@ -522,7 +522,7 @@ impl MissionControlPanel {
                 let used_tokens = usage.map_or(0, |usage| usage.used_tokens);
                 let next_turn_usd = model.as_ref().and_then(|model_id| {
                     let model = models.iter().find(|candidate| candidate.id().0.as_ref() == model_id.as_str())?;
-                    let (input, output) = model.price_per_million_tokens()?;
+                    let (input, output) = agent::trust::price_for(model.as_ref(), cx)?;
                     Some(
                         cost::estimate_turn(
                             used_tokens.max(2_000),
@@ -1161,7 +1161,7 @@ impl MissionControlPanel {
                     .color(Color::Muted)
             }))
             .child(
-                Label::new("prices come from the provider; local models are free and never counted")
+                Label::new("prices come from the provider or agent.model_prices; local models are free unless you price them")
                     .size(LabelSize::XSmall)
                     .color(Color::Muted),
             )

@@ -10,7 +10,7 @@ pub use language_model_core::*;
 use anyhow::Result;
 use futures::{FutureExt, SinkExt};
 use futures::{StreamExt, channel::mpsc, future::BoxFuture, stream::BoxStream};
-use gpui::{AnyView, App, AsyncApp, BackgroundExecutor, Task, Window};
+use gpui::{AnyView, App, AsyncApp, BackgroundExecutor, Global, Task, Window};
 use icons::IconName;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -629,5 +629,29 @@ impl LanguageModelCostInfo {
         } else {
             SharedString::from(format!("{:.2}", cost))
         }
+    }
+}
+
+/// Keeps the books on what a request cost: installed by the agent, which
+/// owns the spend log, so crates that call a model directly (commit messages,
+/// for one) can report without depending on it.
+pub type SpendRecorder = fn(&dyn LanguageModel, &TokenUsage, &str, &mut App);
+
+struct GlobalSpendRecorder(SpendRecorder);
+
+impl Global for GlobalSpendRecorder {}
+
+pub fn set_spend_recorder(recorder: SpendRecorder, cx: &mut App) {
+    cx.set_global(GlobalSpendRecorder(recorder));
+}
+
+/// Reports what a request made outside a shepherd thread cost, so it reaches
+/// the spend log and the ledger. `purpose` names it, such as "commit message".
+pub fn record_spend(model: &dyn LanguageModel, usage: &TokenUsage, purpose: &str, cx: &mut App) {
+    if let Some(recorder) = cx
+        .try_global::<GlobalSpendRecorder>()
+        .map(|global| global.0)
+    {
+        recorder(model, usage, purpose, cx);
     }
 }

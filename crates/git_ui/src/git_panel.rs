@@ -4263,6 +4263,15 @@ impl GitPanel {
                                 }
                             }
                         }
+                        let usage = *messages.last_token_usage.lock();
+                        cx.update(|cx| {
+                            language_model::record_spend(
+                                model.as_ref(),
+                                &usage,
+                                "commit messages",
+                                cx,
+                            )
+                        });
                     }
                     Err(e) => {
                         Self::show_commit_message_error(&this, &e, cx);

@@ -2490,7 +2490,7 @@ impl Thread {
         output_tokens: u64,
         cx: &mut Context<Self>,
     ) {
-        let Some((input_price, output_price)) = model.price_per_million_tokens() else {
+        let Some((input_price, output_price)) = crate::trust::price_for(model, cx) else {
             return;
         };
         let usd = noah_trust::cost::Pricing {
@@ -3387,6 +3387,7 @@ impl Thread {
             let mut stream = stream?;
 
             let mut summary = String::new();
+            let mut final_usage = None;
             loop {
                 let event = futures::select! {
                     event = stream.next().fuse() => event,
@@ -3409,6 +3410,7 @@ impl Thread {
                         event_stream.send_context_compaction_update(compaction_id.clone(), &text);
                     }
                     LanguageModelCompletionEvent::UsageUpdate(usage) => {
+                        final_usage = Some(usage);
                         this.update(cx, |this, _cx| {
                             this.accumulate_token_usage(usage);
                         })?;
@@ -3424,6 +3426,14 @@ impl Thread {
                     | LanguageModelCompletionEvent::StartMessage { .. }
                     | LanguageModelCompletionEvent::Compaction(_) => {}
                 }
+            }
+
+            // A compaction sends the whole conversation, so it is often the
+            // costliest request a thread makes.
+            if let Some(usage) = final_usage {
+                this.update(cx, |this, cx| {
+                    crate::trust::record_usage(model.as_ref(), &usage, &this.id.to_string(), cx)
+                })?;
             }
 
             if *cancellation_rx.borrow() {
@@ -4342,16 +4352,27 @@ impl Thread {
         let task = cx
             .spawn(async move |this, cx| {
                 let mut summary = String::new();
+                let mut final_usage = None;
                 let mut messages = model.stream_completion(request, cx).await.log_err()?;
                 while let Some(event) = messages.next().await {
                     let event = event.log_err()?;
                     let text = match event {
                         LanguageModelCompletionEvent::Text(text) => text,
+                        LanguageModelCompletionEvent::UsageUpdate(usage) => {
+                            final_usage = Some(usage);
+                            continue;
+                        }
                         _ => continue,
                     };
 
                     let mut lines = text.lines();
                     summary.extend(lines.next());
+                }
+                if let Some(usage) = final_usage {
+                    this.update(cx, |this, cx| {
+                        crate::trust::record_usage(model.as_ref(), &usage, &this.id.to_string(), cx)
+                    })
+                    .ok()?;
                 }
 
                 log::debug!("Setting summary: {} chars", summary.len());
@@ -5575,17 +5596,38 @@ pub async fn stream_thread_title(
     request: LanguageModelRequest,
     cx: &AsyncApp,
 ) -> Result<String> {
+    let thread = request
+        .thread_id
+        .clone()
+        .unwrap_or_else(|| "titles".to_string());
     let mut title = String::new();
+    let mut title_done = false;
+    let mut final_usage = None;
     let mut events = model.stream_completion(request, cx).await?;
+    // The stream is read to its end, not just its first line, because
+    // providers send usage last and without it the title isn't counted in
+    // the spend log.
     while let Some(event) = events.next().await {
-        let LanguageModelCompletionEvent::Text(text) = event? else {
-            continue;
+        let text = match event? {
+            LanguageModelCompletionEvent::Text(text) => text,
+            LanguageModelCompletionEvent::UsageUpdate(usage) => {
+                final_usage = Some(usage);
+                continue;
+            }
+            _ => continue,
         };
+        if title_done {
+            continue;
+        }
         if let Some(newline_ix) = text.find(|ch| ch == '\n' || ch == '\r') {
             title.push_str(&text[..newline_ix]);
-            break;
+            title_done = true;
+        } else {
+            title.push_str(&text);
         }
-        title.push_str(&text);
+    }
+    if let Some(usage) = final_usage {
+        cx.update(|cx| crate::trust::record_usage(model.as_ref(), &usage, &thread, cx));
     }
     Ok(title)
 }

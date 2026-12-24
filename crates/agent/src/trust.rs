@@ -421,8 +421,40 @@ pub fn month_spend_by_provider(cx: &mut App) -> HashMap<String, f64> {
     }
 }
 
-/// Adds what a completion cost to this month's spend, for models whose
-/// provider publishes prices.
+/// What a model costs per million tokens (input, output): the provider's own
+/// price, else the one the person gave in `agent.model_prices`, keyed
+/// "provider/model" or by the model's id alone.
+pub fn price_for(model: &dyn language_model::LanguageModel, cx: &App) -> Option<(f64, f64)> {
+    model.price_per_million_tokens().or_else(|| {
+        let prices = &agent_settings::AgentSettings::get_global(cx).model_prices;
+        let id = model.id().0;
+        prices
+            .get(&format!("{}/{}", model.provider_id().0, id))
+            .or_else(|| prices.get(id.as_ref()))
+            .copied()
+    })
+}
+
+/// Records a request's final usage, counting cached and cache-writing input
+/// at the input price the way a thread's replies are counted.
+pub fn record_usage(
+    model: &dyn language_model::LanguageModel,
+    usage: &language_model::TokenUsage,
+    thread: &str,
+    cx: &mut App,
+) {
+    record_spend(
+        model,
+        usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens,
+        usage.output_tokens,
+        thread.to_string(),
+        cx,
+    );
+}
+
+/// Adds what a completion cost to this month's spend. A model with no price
+/// is still logged, marked unpriced, so the ledger can say what it couldn't
+/// count. Models on this computer cost nothing and aren't logged.
 pub fn record_spend(
     model: &dyn language_model::LanguageModel,
     input_tokens: u64,
@@ -430,17 +462,20 @@ pub fn record_spend(
     thread: String,
     cx: &mut App,
 ) {
-    let Some((input_price, output_price)) = model.price_per_million_tokens() else {
-        return;
-    };
     if input_tokens == 0 && output_tokens == 0 {
         return;
     }
-    let pricing = noah_trust::cost::Pricing {
-        input_per_million: input_price,
-        output_per_million: output_price,
-    };
-    let usd = pricing.cost(input_tokens, output_tokens);
+    let price = price_for(model, cx);
+    if price.is_none() && language_models::runs_on_this_computer(&model.provider_id(), cx) {
+        return;
+    }
+    let usd = price.map_or(0.0, |(input_per_million, output_per_million)| {
+        noah_trust::cost::Pricing {
+            input_per_million,
+            output_per_million,
+        }
+        .cost(input_tokens, output_tokens)
+    });
     let total = month_spend(cx) + usd;
     cx.default_global::<TrustState>().month_spend = Some((current_month(), total));
     let mut provider_totals = month_spend_by_provider(cx);
@@ -460,6 +495,7 @@ pub fn record_spend(
         output_tokens,
         usd,
         thread: Some(thread),
+        unpriced: price.is_none(),
     };
     cx.background_spawn(async move {
         if let Err(error) = noah_trust::cost::record(&spend_log_path(), &spend) {
@@ -491,7 +527,7 @@ pub fn check_model_allowed(
         );
     }
     if let Some(budget) = budget
-        && model.price_per_million_tokens().is_some()
+        && price_for(model, cx).is_some()
     {
         let spent = month_spend(cx);
         if spent >= budget {
@@ -531,7 +567,7 @@ pub fn check_thread_budget(
     let Some(budget) = agent_settings::AgentSettings::get_global(cx).thread_budget_usd else {
         return Ok(());
     };
-    if model.price_per_million_tokens().is_none() {
+    if price_for(model, cx).is_none() {
         return Ok(());
     }
     let spent = thread_spend(thread, cx);
@@ -979,11 +1015,9 @@ impl ThreadModelInfo {
     pub fn new(model: &dyn language_model::LanguageModel, context_tokens: u64, cx: &App) -> Self {
         Self {
             name: model.name().0.to_string(),
-            pricing: model.price_per_million_tokens().map(|(input, output)| {
-                noah_trust::cost::Pricing {
-                    input_per_million: input,
-                    output_per_million: output,
-                }
+            pricing: price_for(model, cx).map(|(input, output)| noah_trust::cost::Pricing {
+                input_per_million: input,
+                output_per_million: output,
             }),
             local: language_models::runs_on_this_computer(&model.provider_id(), cx),
             max_tokens: model.max_token_count(),
@@ -1360,6 +1394,7 @@ mod tests {
             output_tokens: 100,
             usd,
             thread: None,
+            unpriced: false,
         };
         noah_trust::cost::record(&spend_log, &spend(0.25))?;
         super::write_ledger_statement(&spend_log, &ledger, "2026-12")?;

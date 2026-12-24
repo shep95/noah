@@ -927,6 +927,7 @@ impl CodegenAlternative {
                     this.completion = Some(completion.lock().clone());
                     if let Some(usage) = token_usage {
                         let usage = usage.lock();
+                        agent::trust::record_usage(model.as_ref(), &usage, "quiet edits", cx);
                         telemetry::event!(
                             "Inline Assistant Completion",
                             model = model_telemetry_id,

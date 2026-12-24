@@ -214,6 +214,14 @@ pub struct AutoCompactSettingsContent {
     pub threshold: Option<AutoCompactThreshold>,
 }
 
+/// A model's price in US dollars per million tokens.
+#[with_fallible_options]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, Default)]
+pub struct ModelPriceContent {
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+}
+
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, Default)]
 pub struct AgentSettingsContent {
@@ -386,6 +394,14 @@ pub struct AgentSettingsContent {
     /// A monthly spending limit in US dollars for paid models. noah warns at
     /// 80% and asks before going over. Unset means no limit.
     pub monthly_budget_usd: Option<f64>,
+    /// What models cost when their provider doesn't tell noah, so their
+    /// spend reaches mission control and the ledger. Keys are
+    /// "provider/model" (such as "anthropic/claude-sonnet-4") or a model's id
+    /// alone; prices are US dollars per million tokens. Requests to a model
+    /// with no price are still logged, marked unpriced.
+    ///
+    /// Default: {}
+    pub model_prices: Option<HashMap<String, ModelPriceContent>>,
     /// A spending limit in US dollars for each thread on paid models. A
     /// thread that reaches it stops with a message saying so. Unset means no
     /// limit.

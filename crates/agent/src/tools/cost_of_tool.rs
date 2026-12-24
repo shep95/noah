@@ -222,6 +222,7 @@ mod tests {
             output_tokens: output,
             usd: 0.0,
             thread: None,
+            unpriced: false,
         }
     }
 

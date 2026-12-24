@@ -1298,6 +1298,11 @@
     // A spending limit in US dollars for each thread on paid models, such as
     // 2. A thread that reaches it stops and says so. null means no limit.
     "thread_budget_usd": null,
+    // What models cost when their provider doesn't say, in US dollars per
+    // million tokens, so their spend reaches mission control and the ledger.
+    // Keys are "provider/model" or a model's id alone, such as
+    // "OpenRouter/deepseek-chat": { "input": 0.27, "output": 1.1 }.
+    "model_prices": {},
     // Hosts shepherd's fetch and browser tools may reach, such as "docs.rs" or
     // "*.github.com". Empty allows every host.
     "allowed_hosts": [],

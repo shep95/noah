@@ -138,6 +138,9 @@ pub struct Spend {
     pub usd: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// The model had no price, so `usd` is zero rather than what it cost.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpriced: bool,
 }
 
 pub fn record(log: &Path, spend: &Spend) -> Result<()> {
@@ -226,17 +229,28 @@ pub fn month_statement(entries: &[Spend], month: &str) -> String {
         .iter()
         .filter(|entry| entry.time.starts_with(month))
         .collect();
-    let mut by_model: Vec<((String, String), (u64, u64, u64, f64))> = Vec::new();
+    let mut by_model: Vec<((String, String), (u64, u64, u64, f64, u64))> = Vec::new();
     for entry in &in_month {
         let key = (entry.provider.clone(), entry.model.clone());
+        let unpriced = u64::from(entry.unpriced);
         match by_model.iter_mut().find(|(existing, _)| *existing == key) {
-            Some((_, (requests, input, output, usd))) => {
+            Some((_, (requests, input, output, usd, unpriced_requests))) => {
                 *requests += 1;
                 *input += entry.input_tokens;
                 *output += entry.output_tokens;
                 *usd += entry.usd;
+                *unpriced_requests += unpriced;
             }
-            None => by_model.push((key, (1, entry.input_tokens, entry.output_tokens, entry.usd))),
+            None => by_model.push((
+                key,
+                (
+                    1,
+                    entry.input_tokens,
+                    entry.output_tokens,
+                    entry.usd,
+                    unpriced,
+                ),
+            )),
         }
     }
     by_model.sort_by(|a, b| b.1.3.total_cmp(&a.1.3));
@@ -253,7 +267,7 @@ pub fn month_statement(entries: &[Spend], month: &str) -> String {
 
     let mut text = format!("# ai spend · {month}\n\n");
     text.push_str(
-        "written by noah from its spend log after every paid reply. it repeats the figures in \
+        "written by noah from its spend log after every request to a paid model. it repeats the figures in \
          `spend.jsonl`, so count one or the other, never both.\n\n",
     );
     if in_month.is_empty() {
@@ -262,16 +276,30 @@ pub fn month_statement(entries: &[Spend], month: &str) -> String {
     }
     text.push_str("| provider | model | requests | input tokens | output tokens | cost |\n");
     text.push_str("|---|---|---:|---:|---:|---:|\n");
-    for ((provider, model), (requests, input, output, usd)) in &by_model {
-        text.push_str(&format!(
-            "| {provider} | {model} | {requests} | {input} | {output} | {} |\n",
+    let mut unpriced_total = 0;
+    for ((provider, model), (requests, input, output, usd, unpriced)) in &by_model {
+        unpriced_total += unpriced;
+        let cost = if *unpriced == 0 {
             format_usd(*usd)
+        } else if unpriced == requests {
+            "no price".to_string()
+        } else {
+            format!("{} + {unpriced} unpriced", format_usd(*usd))
+        };
+        text.push_str(&format!(
+            "| {provider} | {model} | {requests} | {input} | {output} | {cost} |\n"
         ));
     }
-    text.push_str(&format!(
-        "\n**total: {}**\n\n## by day\n\n",
-        format_usd(total)
-    ));
+    text.push_str(&format!("\n**total: {}**\n", format_usd(total)));
+    if unpriced_total > 0 {
+        text.push_str(&format!(
+            "\n{unpriced_total} request{} went to models with no price, so the total leaves them \
+             out. give each a price per million tokens in noah's settings \
+             (`agent.model_prices`, keyed \"provider/model\") and later replies will count.\n",
+            if unpriced_total == 1 { "" } else { "s" }
+        ));
+    }
+    text.push_str("\n## by day\n\n");
     text.push_str("| day | cost |\n|---|---:|\n");
     for (day, usd) in &days {
         text.push_str(&format!("| {day} | {} |\n", format_usd(*usd)));
@@ -292,6 +320,7 @@ mod tests {
             output_tokens: 100,
             usd,
             thread: None,
+            unpriced: false,
         }
     }
 
@@ -330,6 +359,34 @@ mod tests {
     }
 
     #[test]
+    fn statements_say_what_they_could_not_price() {
+        let unpriced = |time: &str, model: &str| Spend {
+            unpriced: true,
+            ..spend(time, "openrouter", model, 0.0)
+        };
+        let entries = vec![
+            unpriced("2026-12-01T10:00:00+00:00", "mystery"),
+            unpriced("2026-12-01T11:00:00+00:00", "mystery"),
+            spend("2026-12-02T10:00:00+00:00", "openrouter", "mixed", 0.5),
+            unpriced("2026-12-02T11:00:00+00:00", "mixed"),
+        ];
+        let statement = month_statement(&entries, "2026-12");
+        assert!(
+            statement.contains("| openrouter | mystery | 2 | 2000 | 200 | no price |"),
+            "{statement}"
+        );
+        assert!(
+            statement.contains("| openrouter | mixed | 2 | 2000 | 200 | $0.50 + 1 unpriced |"),
+            "{statement}"
+        );
+        assert!(
+            statement.contains("3 requests went to models with no price"),
+            "{statement}"
+        );
+        assert!(statement.contains("agent.model_prices"), "{statement}");
+    }
+
+    #[test]
     fn estimates_and_budgets() {
         let pricing = Pricing { input_per_million: 0.5, output_per_million: 2.0 };
         assert!((pricing.cost(1_000_000, 500_000) - 1.5).abs() < 1e-9);
@@ -353,6 +410,7 @@ mod tests {
             output_tokens: 0,
             usd,
             thread: thread.map(str::to_string),
+            unpriced: false,
         };
         let entries = [entry(Some("a"), 0.25), entry(Some("b"), 1.0), entry(Some("a"), 0.5), entry(None, 3.0)];
         assert!((thread_total(&entries, "a") - 0.75).abs() < 1e-9);
@@ -393,6 +451,7 @@ mod tests {
             output_tokens: 0,
             usd,
             thread: None,
+            unpriced: false,
         };
         let entries = [entry("2026-09-01T00:00:00Z", 1.0), entry("2026-09-20T00:00:00Z", 2.5), entry("2026-08-31T00:00:00Z", 9.0)];
         assert!((month_total(&entries, "2026-09") - 3.5).abs() < 1e-9);

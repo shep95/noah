@@ -246,6 +246,8 @@ pub struct AgentSettings {
     pub offline: bool,
     pub monthly_budget_usd: Option<f64>,
     pub thread_budget_usd: Option<f64>,
+    /// Input and output prices per million tokens, keyed as in the setting.
+    pub model_prices: collections::HashMap<String, (f64, f64)>,
     pub allowed_hosts: Vec<String>,
     pub model_parameters: Vec<LanguageModelParameters>,
     pub auto_compact: AutoCompactSettings,
@@ -844,6 +846,15 @@ impl Settings for AgentSettings {
             offline: agent.offline.unwrap_or(false),
             monthly_budget_usd: agent.monthly_budget_usd.filter(|budget| *budget > 0.0),
             thread_budget_usd: agent.thread_budget_usd.filter(|budget| *budget > 0.0),
+            model_prices: agent
+                .model_prices
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(key, price)| {
+                    let (input, output) = (price.input?, price.output?);
+                    (input >= 0.0 && output >= 0.0).then_some((key, (input, output)))
+                })
+                .collect(),
             allowed_hosts: agent.allowed_hosts.unwrap_or_default(),
             model_parameters: agent.model_parameters,
             auto_compact: {

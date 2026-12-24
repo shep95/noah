@@ -633,6 +633,7 @@ mod tests {
             verify_after_edits: false,
             monthly_budget_usd: None,
             thread_budget_usd: None,
+            model_prices: Default::default(),
             allowed_hosts: Vec::new(),
             model_parameters: vec![],
             auto_compact: agent_settings::AutoCompactSettings {
