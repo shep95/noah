@@ -277,9 +277,9 @@ pub fn doctor() -> Vec<String> {
     let mut lines = Vec::new();
     match find_binary() {
         Some(path) => lines.push(format!("agent-browser: {}", path.display())),
-        None => lines.push(
-            format!("agent-browser: not found next to noah or on the PATH. {MISSING_BINARY}"),
-        ),
+        None => lines.push(format!(
+            "agent-browser: not found next to noah or on the PATH. {MISSING_BINARY}"
+        )),
     }
     match std::env::var_os("AGENT_BROWSER_EXECUTABLE_PATH").map(PathBuf::from).or_else(find_browser) {
         Some(path) => lines.push(format!("browser: {}", path.display())),
