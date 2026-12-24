@@ -33,7 +33,7 @@ pub mod welcome;
 pub use room_rail::{
     EnterBrowserRoom, EnterChangesRoom, EnterDeviceRoom, EnterMissionRoom, EnterFilesRoom, EnterShepherdRoom, EnterTerminalRoom,
     EnterWriteRoom, OpenDonate, Room, SHEPHERD_AWAITING_APPROVAL, SHEPHERD_WORKING, StudioBridgeAddress, open_studio,
-    set_key_alerts, set_studio_bridge,
+    set_key_alerts, set_studio_bridge, set_update_alert,
 };
 pub mod workspace_error;
 mod workspace_settings;

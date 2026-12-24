@@ -196,6 +196,22 @@ pub fn set_key_alerts(alerts: Vec<(SharedString, SharedString)>, cx: &mut App) {
     }
 }
 
+/// What's wrong with noah's own updates, when something is: kept here, like
+/// the key alerts, so the rail can flag it without knowing about updates.
+struct UpdateAlert(Option<SharedString>);
+
+impl gpui::Global for UpdateAlert {}
+
+pub fn set_update_alert(alert: Option<SharedString>, cx: &mut App) {
+    let changed = cx
+        .try_global::<UpdateAlert>()
+        .is_none_or(|current| current.0 != alert);
+    if changed {
+        cx.set_global(UpdateAlert(alert));
+        cx.refresh_windows();
+    }
+}
+
 /// Where the studio page can reach noah to chat with the keys saved here.
 #[derive(Clone)]
 pub struct StudioBridgeAddress {
@@ -456,16 +472,7 @@ impl Workspace {
             }
         }
         let already_here = self.active_room(cx) == room;
-        // A panel zoomed to fill the card belongs to the room being left.
-        if self.zoomed_position.is_some() {
-            for dock in self.all_docks().map(Clone::clone) {
-                dock.update(cx, |dock, cx| dock.zoom_out(window, cx));
-            }
-            self.zoomed = None;
-            self.zoomed_position = None;
-            cx.emit(crate::Event::ZoomChanged);
-        }
-        self.close_all_docks(window, cx);
+        self.leave_rooms(window, cx);
         let Some(panel_name) = room.panel_name().filter(|_| !already_here) else {
             self.focus_center_pane(window, cx);
             return;
@@ -508,6 +515,21 @@ impl Workspace {
         self.serialize_workspace(window, cx);
     }
 
+    /// Closes whichever room is open, so the tabs in the centre (the code,
+    /// or settings) fill the card again.
+    pub fn leave_rooms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A panel zoomed to fill the card belongs to the room being left.
+        if self.zoomed_position.is_some() {
+            for dock in self.all_docks().map(Clone::clone) {
+                dock.update(cx, |dock, cx| dock.zoom_out(window, cx));
+            }
+            self.zoomed = None;
+            self.zoomed_position = None;
+            cx.emit(crate::Event::ZoomChanged);
+        }
+        self.close_all_docks(window, cx);
+    }
+
     fn room_badge(&self, room: Room, window: &Window, cx: &App) -> Option<String> {
         let panel_name = room.panel_name()?;
         self.all_docks().into_iter().find_map(|dock| {
@@ -547,6 +569,12 @@ impl Workspace {
             .map(|alerts| alerts.0.clone())
             .unwrap_or_default();
         let keys_failing = !failing_keys.is_empty();
+        let update_alert = cx
+            .try_global::<UpdateAlert>()
+            .and_then(|alert| alert.0.clone())
+            .filter(|_| !silent);
+        let updates_failing = update_alert.is_some();
+        let settings_dot = keys_failing || updates_failing || notices_held;
         let active_room = self.active_room(cx);
         let room_folder = self.noah_room_folder(cx);
         let in_noah_room = room_folder.is_some();
@@ -733,9 +761,10 @@ impl Workspace {
                                             .child("settings"),
                                     )
                                     // A key that stopped working matters more than
-                                    // notices that focus or silent mode are holding,
-                                    // and both are dealt with in settings.
-                                    .when(keys_failing || notices_held, |this| {
+                                    // trouble with updates, which matters more than
+                                    // notices that focus or silent mode are holding;
+                                    // all three are dealt with in settings.
+                                    .when(settings_dot, |this| {
                                         this.child(
                                             div()
                                                 .absolute()
@@ -745,6 +774,8 @@ impl Workspace {
                                                 .rounded_full()
                                                 .bg(if keys_failing {
                                                     cx.theme().status().error
+                                                } else if updates_failing {
+                                                    cx.theme().status().warning
                                                 } else {
                                                     noah_palette::rail_text()
                                                 }),
@@ -763,6 +794,8 @@ impl Workspace {
                                         .collect::<Vec<_>>()
                                         .join(", ");
                                     format!("settings · keys for {providers} aren't working").into()
+                                } else if let Some(alert) = &update_alert {
+                                    format!("settings · updates: {alert}").into()
                                 } else if notices_held {
                                     noah_i18n::t(cx, "settings · notices are waiting").into()
                                 } else {
@@ -774,6 +807,11 @@ impl Workspace {
                                 let action: Box<dyn Action> = if keys_failing {
                                     Box::new(zed_actions::OpenSettingsAt {
                                         path: "llm_providers".into(),
+                                        target: None,
+                                    })
+                                } else if updates_failing {
+                                    Box::new(zed_actions::OpenSettingsAt {
+                                        path: "auto_update".into(),
                                         target: None,
                                     })
                                 } else {

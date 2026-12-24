@@ -896,6 +896,9 @@ fn open_settings_editor_with(
                     .downcast::<MultiWorkspace>()
                     .map_err(|_| anyhow::anyhow!("not an IDE window"))?;
                 let workspace = multi_workspace.read(cx).workspace().clone();
+                // The tab sits in the centre, which a room such as shepherd
+                // covers while it's open.
+                workspace.update(cx, |workspace, cx| workspace.leave_rooms(window, cx));
                 let existing = workspace
                     .read(cx)
                     .items_of_type::<SettingsWindow>(cx)

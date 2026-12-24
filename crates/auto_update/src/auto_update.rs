@@ -141,6 +141,9 @@ pub struct ReleaseCheck {
     pub latest: Option<String>,
     /// Why the check failed, when it did.
     pub problem: Option<String>,
+    /// What the person should be told about updates, shown as a dot on the
+    /// rail's settings button; `None` when nothing needs them.
+    pub alert: Option<String>,
 }
 
 pub struct AutoUpdater {
@@ -148,6 +151,11 @@ pub struct AutoUpdater {
     last_check: Option<ReleaseCheck>,
     /// The release the check in progress has read so far.
     latest_seen: Option<String>,
+    /// Whether the check in progress got the release file, so a failure
+    /// after that is a problem with the release rather than the network.
+    release_file_read: bool,
+    /// The release the check in progress found older than this copy.
+    release_behind: Option<String>,
     current_version: Version,
     client: Arc<Client>,
     pending_poll: Option<Task<Option<()>>>,
@@ -395,6 +403,8 @@ impl AutoUpdater {
             dismissed_status: None,
             last_check: None,
             latest_seen: None,
+            release_file_read: false,
+            release_behind: None,
             installed_build: noah_release::installed_build(),
             downloaded_build: None,
         }
@@ -454,14 +464,19 @@ impl AutoUpdater {
         cx.notify();
 
         self.latest_seen = None;
+        self.release_file_read = false;
+        self.release_behind = None;
         self.pending_poll = Some(cx.spawn(async move |this, cx| {
             let result = Self::update(this.upgrade()?, cx).await;
             this.update(cx, |this, cx| {
                 this.pending_poll = None;
+                let alert = this.alert_for(&result);
+                workspace::set_update_alert(alert.clone().map(gpui::SharedString::from), cx);
                 this.last_check = Some(ReleaseCheck {
                     checked_at: std::time::SystemTime::now(),
                     latest: this.latest_seen.take(),
                     problem: result.as_ref().err().map(|error| format!("{error:#}")),
+                    alert,
                 });
                 if let Err(error) = result {
                     let needs_manual_update = error.downcast_ref::<ManualUpdateNeeded>().is_some();
@@ -494,6 +509,24 @@ impl AutoUpdater {
 
     pub fn current_version(&self) -> Version {
         self.current_version.clone()
+    }
+
+    /// What the person should hear about from a check's result, if
+    /// anything. A check that reached neither source says nothing: that is
+    /// usually being offline, not a problem with the release.
+    fn alert_for(&self, result: &Result<()>) -> Option<String> {
+        match result {
+            Err(error) if error.downcast_ref::<ManualUpdateNeeded>().is_some() => {
+                Some(error.to_string())
+            }
+            Err(error) if self.release_file_read => Some(format!("couldn't update: {error:#}")),
+            Err(_) => None,
+            Ok(()) => self.release_behind.as_ref().map(|version| {
+                format!(
+                    "the published release ({version}) is older than this copy, so the release file is stale"
+                )
+            }),
+        }
     }
 
     pub fn last_check(&self) -> Option<&ReleaseCheck> {
@@ -688,6 +721,7 @@ impl AutoUpdater {
         };
         let release_channel = cx.update(|cx| ReleaseChannel::try_global(cx));
         let manifest = Self::fetch_noah_manifest(&client, release_channel).await?;
+        this.update(cx, |this, _| this.release_file_read = true);
         // Checked before the build number is believed: an unsigned manifest
         // must not be able to report "up to date" and freeze updates.
         #[cfg(not(test))]
@@ -698,7 +732,10 @@ impl AutoUpdater {
             None => manifest.verify_signature()?,
         }
         this.update(cx, |this, _| {
-            this.latest_seen = Some(manifest.version.clone())
+            this.latest_seen = Some(manifest.version.clone());
+            if manifest.build < installed_build {
+                this.release_behind = Some(manifest.version.clone());
+            }
         });
         if !noah_release::is_newer(manifest.build, installed_build, downloaded_build) {
             this.update(cx, |this, cx| {
@@ -1346,6 +1383,80 @@ mod tests {
         let path = path.unwrap();
         assert_eq!(path, tmp_dir.path().join("noah"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), update_contents);
+    }
+
+    #[gpui::test]
+    async fn test_alerts_only_for_release_problems(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        zlog::init_test();
+        // 0: a signed release older than this copy, 1: neither source
+        // answers, 2: a release whose signature doesn't verify.
+        let served = Arc::new(atomic::AtomicUsize::new(0));
+        cx.update(|cx| {
+            settings::init(cx);
+            release_channel::init_test(semver::Version::new(0, 100, 0), ReleaseChannel::Stable, cx);
+            let signing_key = test_signing_key();
+            cx.set_global(ReleaseKeyOverride(
+                signing_key.public_key().as_ref().to_vec(),
+            ));
+            let served = Arc::clone(&served);
+            let fake_client_http = FakeHttpClient::create(move |req| {
+                let mode = served.load(atomic::Ordering::SeqCst);
+                let mut manifest = serde_json::json!({
+                    "build": 100,
+                    "version": "0.100.0",
+                    "assets": {},
+                });
+                let signed_text =
+                    serde_json::from_value::<noah_release::Manifest>(manifest.clone())
+                        .expect("manifest parses")
+                        .signed_text();
+                let signature = if mode == 2 {
+                    signing_key.sign(b"some other text")
+                } else {
+                    signing_key.sign(signed_text.as_bytes())
+                };
+                manifest["signature"] = base64::engine::general_purpose::STANDARD
+                    .encode(signature)
+                    .into();
+                let manifest = manifest.to_string();
+                async move {
+                    if mode != 1 && req.uri().path().ends_with("latest.json") {
+                        return Ok(Response::builder()
+                            .status(200)
+                            .body(manifest.into())
+                            .unwrap());
+                    }
+                    Ok(Response::builder().status(404).body("".into()).unwrap())
+                }
+            });
+            let client = Client::new(Arc::new(FakeSystemClock::new()), fake_client_http, cx);
+            crate::init(client, cx);
+            AutoUpdater::get(cx)
+                .expect("auto updater should exist")
+                .update(cx, |updater, _| updater.installed_build = Some(150));
+        });
+        let auto_updater = cx.update(|cx| AutoUpdater::get(cx).expect("auto updater should exist"));
+        let alert_after_check = |cx: &mut TestAppContext| {
+            auto_updater.update(cx, |updater, cx| {
+                updater.poll(UpdateCheckType::Automatic, cx)
+            });
+            cx.background_executor.run_until_parked();
+            auto_updater.read_with(cx, |updater, _| {
+                updater.last_check().and_then(|check| check.alert.clone())
+            })
+        };
+
+        cx.background_executor.run_until_parked();
+        let alert = alert_after_check(cx).expect("a release older than this copy is flagged");
+        assert!(alert.contains("release file is stale"), "{alert}");
+
+        served.store(1, atomic::Ordering::SeqCst);
+        assert_eq!(alert_after_check(cx), None, "being offline isn't flagged");
+
+        served.store(2, atomic::Ordering::SeqCst);
+        let alert = alert_after_check(cx).expect("a bad signature is flagged");
+        assert!(alert.starts_with("couldn't update"), "{alert}");
     }
 
     #[gpui::test]

@@ -2015,6 +2015,9 @@ fn release_line(cx: &mut App) -> (String, Color) {
                 } else {
                     format!("{ago} min ago")
                 };
+                if let Some(alert) = &check.alert {
+                    return (format!("checked {when}: {alert}"), Color::Warning);
+                }
                 match (&check.problem, &check.latest) {
                     (Some(problem), _) => (
                         format!("checked {when}, couldn't tell: {problem}"),
