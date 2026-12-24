@@ -33,7 +33,7 @@ export type Installer = {
 }
 
 /** The published release, matching `version` in public/downloads/latest.json. */
-export const RELEASE_VERSION = '2026.12.13'
+export const RELEASE_VERSION = '2026.12.24'
 
 // Every installer the release pipeline can produce; lib/installers.ts keeps
 // the pages to the ones published so far.
