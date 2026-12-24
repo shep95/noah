@@ -12,10 +12,7 @@ use project::agent_server_store::{AgentId, AgentServerStore, ExternalAgentSource
 use settings::{
     AgentConfigOptionValue, CustomAgentServerSettings, SettingsStore, update_settings_file,
 };
-use ui::{
-    AiSettingItem, AiSettingItemSource, AiSettingItemStatus, ContextMenu, ContextMenuEntry,
-    Divider, PopoverMenu, Tooltip, prelude::*,
-};
+use ui::{AiSettingItem, AiSettingItemSource, AiSettingItemStatus, Divider, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, Workspace, create_and_open_local_file};
 
@@ -253,7 +250,6 @@ pub(crate) fn render_add_agent_popover(
     window: &mut Window,
     cx: &mut Context<SettingsWindow>,
 ) -> impl IntoElement {
-    let original_window = settings_window.original_window;
     // Stable handle so the button keeps focus state across renders and can show a
     // focus ring even when the page is opened (and the button auto-focused) via a
     // mouse click, where `focus_visible` styling is suppressed.
@@ -263,59 +259,49 @@ pub(crate) fn render_add_agent_popover(
         .tab_index(0)
         .tab_stop(true);
     let border_color = focus_ring_color(&focus_handle, window, cx);
-    let settings_window = cx.entity().downgrade();
 
-    let popover = PopoverMenu::new("add-agent-server-popover")
-        .trigger(
-            Button::new("add-agent", "Add Agent")
+    // Every choice sits in the page rather than behind a pop-up menu.
+    h_flex()
+        .gap_1()
+        .child(
+            div()
+                .rounded_md()
+                .border_1()
+                .border_color(border_color)
+                .child(
+                    Button::new("add-agent", "Add Custom Agent")
+                        .style(ButtonStyle::Outlined)
+                        .track_focus(&focus_handle)
+                        .start_icon(
+                            Icon::new(IconName::Plus)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .label_size(LabelSize::Small)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            open_custom_agent_form(this, None, window, cx);
+                        })),
+                ),
+        )
+        .child(
+            Button::new("install-agent-from-registry", "Install from Registry")
                 .style(ButtonStyle::Outlined)
-                .track_focus(&focus_handle)
-                .start_icon(
-                    Icon::new(IconName::Plus)
+                .label_size(LabelSize::Small)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.dispatch_in_ide(Box::new(zed_actions::AcpRegistry), window, cx);
+                })),
+        )
+        .child(
+            Button::new("acp-docs", "ACP Docs")
+                .style(ButtonStyle::Subtle)
+                .label_size(LabelSize::Small)
+                .end_icon(
+                    Icon::new(IconName::ArrowUpRight)
                         .size(IconSize::Small)
                         .color(Color::Muted),
                 )
-                .label_size(LabelSize::Small),
+                .on_click(|_, _, cx| cx.open_url("https://agentclientprotocol.com/")),
         )
-        .anchor(gpui::Anchor::TopRight)
-        .menu(move |window, cx| {
-            let settings_window = settings_window.clone();
-            Some(ContextMenu::build(window, cx, move |menu, _window, _cx| {
-                menu.entry("Install from Registry", None, move |_window, cx| {
-                    if let Some(original_window) = original_window {
-                        cx.activate(true);
-                        original_window
-                            .update(cx, |_, window, cx| {
-                                window.activate_window();
-                                window.dispatch_action(Box::new(zed_actions::AcpRegistry), cx);
-                            })
-                            .log_err();
-                    }
-                })
-                .entry("Add Custom Agent", None, move |window, cx| {
-                    settings_window
-                        .update(cx, |this, cx| {
-                            open_custom_agent_form(this, None, window, cx);
-                        })
-                        .log_err();
-                })
-                .separator()
-                .header("Learn More")
-                .item(
-                    ContextMenuEntry::new("ACP Docs")
-                        .icon(IconName::ArrowUpRight)
-                        .icon_color(Color::Muted)
-                        .icon_position(IconPosition::End)
-                        .handler(|_window, cx| cx.open_url("https://agentclientprotocol.com/")),
-                )
-            }))
-        });
-
-    div()
-        .rounded_md()
-        .border_1()
-        .border_color(border_color)
-        .child(popover)
 }
 
 // === Custom external agent add/edit form ===
@@ -881,17 +867,21 @@ fn collect_kv(
 #[allow(dead_code)]
 fn open_new_custom_agent_in_settings(original_window: WindowHandle<MultiWorkspace>, cx: &mut App) {
     cx.activate(true);
-    original_window
-        .update(cx, |multi_workspace, window, cx| {
-            let workspace = multi_workspace.workspace().downgrade();
-            window.activate_window();
-            window
-                .spawn(cx, async move |cx| {
-                    add_custom_agent_settings_entry(workspace, cx).await
-                })
-                .detach_and_log_err(cx);
-        })
-        .log_err();
+    // Deferred: a settings tab lives in this window, which is
+    // mid-update while the tab handles a click.
+    cx.defer(move |cx| {
+        original_window
+            .update(cx, move |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().downgrade();
+                window.activate_window();
+                window
+                    .spawn(cx, async move |cx| {
+                        add_custom_agent_settings_entry(workspace, cx).await
+                    })
+                    .detach_and_log_err(cx);
+            })
+            .log_err();
+    });
 }
 
 #[allow(dead_code)]

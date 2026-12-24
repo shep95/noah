@@ -1,13 +1,10 @@
+use gpui::StyledImage as _;
 use gpui::{
     Action, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Window,
     actions, div, px,
 };
-use gpui::{Entity, StyledImage as _};
 use settings::Settings as _;
-use ui::{
-    ButtonLike, ContextMenu, IconButton, IconName, IconPosition, IconSize, PopoverMenu, Tooltip,
-    prelude::*,
-};
+use ui::{ButtonLike, IconButton, IconName, IconSize, Tooltip, prelude::*};
 
 use crate::{QuietMode, Workspace, noah_palette};
 
@@ -183,7 +180,7 @@ pub(crate) fn room_actions(div: Div, cx: &mut Context<Workspace>) -> Div {
 
 struct CaptureNotification;
 
-fn open_studio(cx: &mut App) -> anyhow::Result<()> {
+pub fn open_studio(cx: &mut App) -> anyhow::Result<()> {
     let directory = paths::data_dir().join("studio");
     std::fs::create_dir_all(&directory)?;
     let file = directory.join("index.html");
@@ -191,137 +188,6 @@ fn open_studio(cx: &mut App) -> anyhow::Result<()> {
     let url = url::Url::from_file_path(file).map_err(|_| anyhow::anyhow!("invalid studio path"))?;
     cx.open_url(url.as_str());
     Ok(())
-}
-
-/// The rail's settings menu: the things people reach for most, one click
-/// away, with everything else behind "all settings".
-fn settings_menu(window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
-    let recording = noah_capture::is_recording(cx);
-    let camera = noah_capture::camera_wanted(cx);
-    let quiet = crate::WorkspaceSettings::get_global(cx).quiet;
-    let pinned_sites = crate::rail_apps::apps(cx);
-    ContextMenu::build(window, cx, move |menu, _window, cx| {
-        let check_for_updates = cx.build_action("auto_update::Check", None).ok();
-        let menu = menu
-            .header("rooms")
-            .action("git changes", Box::new(EnterChangesRoom))
-            .action("asherin.chat", Box::new(zed_actions::OpenAsherinChat))
-            .action("asherin.search", Box::new(zed_actions::OpenAsherinSearch))
-            .action("asherin.ledger", Box::new(zed_actions::OpenAsherinLedger))
-            .action("reading room", Box::new(zed_actions::OpenReadingRoom))
-            .entry("studio in your browser", None, |_window, cx| {
-                if let Err(error) = open_studio(cx) {
-                    log::error!("could not open studio: {error}");
-                }
-            })
-            .toggleable_entry(
-                "focus mode",
-                quiet == QuietMode::Focus,
-                IconPosition::Start,
-                Some(Box::new(zed_actions::ToggleFocusMode)),
-                |window, cx| window.dispatch_action(Box::new(zed_actions::ToggleFocusMode), cx),
-            )
-            .toggleable_entry(
-                "silent mode",
-                quiet == QuietMode::Silent,
-                IconPosition::Start,
-                Some(Box::new(zed_actions::ToggleSilentMode)),
-                |window, cx| window.dispatch_action(Box::new(zed_actions::ToggleSilentMode), cx),
-            );
-        let menu = if pinned_sites.is_empty() {
-            menu
-        } else {
-            pinned_sites
-                .iter()
-                .fold(menu.separator().header("pinned sites"), |menu, app| {
-                    let url = app.url.clone();
-                    menu.entry(app.name.clone(), None, move |window, cx| {
-                        window.dispatch_action(
-                            Box::new(zed_actions::OpenInBrowserRoom { url: url.clone() }),
-                            cx,
-                        );
-                    })
-                })
-        };
-        let menu = menu
-            .separator()
-            .header("look")
-            .action(
-                "appearance, theme and fonts",
-                Box::new(zed_actions::OpenSettingsPage {
-                    page: "Appearance".into(),
-                    target: None,
-                }),
-            )
-            .action(
-                "language",
-                Box::new(zed_actions::OpenSettingsAt {
-                    path: "language".into(),
-                    target: None,
-                }),
-            )
-            .separator()
-            .header("shepherd")
-            .action(
-                "API keys and models",
-                Box::new(zed_actions::OpenSettingsAt {
-                    path: "llm_providers".into(),
-                    target: None,
-                }),
-            )
-            .action(
-                "shepherd settings",
-                Box::new(zed_actions::OpenSettingsPage {
-                    page: "AI".into(),
-                    target: None,
-                }),
-            )
-            .action("mission control", Box::new(EnterMissionRoom))
-            .action("device security", Box::new(EnterDeviceRoom))
-            .action("donate", Box::new(OpenDonate))
-            .separator()
-            .header("tools")
-            .action(
-                "preview this file in the browser",
-                Box::new(zed_actions::PreviewFileInBrowser),
-            )
-            .action("screenshot", Box::new(noah_capture::TakeScreenshot))
-            .action("download this file", Box::new(noah_capture::DownloadFile))
-            .action(
-                "download project as zip",
-                Box::new(noah_capture::DownloadProjectZip),
-            )
-            .action(
-                if recording {
-                    "stop recording"
-                } else {
-                    "record the screen"
-                },
-                Box::new(noah_capture::ToggleScreenRecording),
-            )
-            .toggleable_entry(
-                "your camera in recordings",
-                camera,
-                IconPosition::Start,
-                Some(Box::new(noah_capture::ToggleCameraInRecordings)),
-                |window, cx| {
-                    window.dispatch_action(Box::new(noah_capture::ToggleCameraInRecordings), cx)
-                },
-            )
-            .action("keyboard shortcuts", Box::new(zed_actions::OpenKeymap))
-            .action("view logs", Box::new(crate::OpenLog))
-            .separator()
-            .action("all settings", Box::new(zed_actions::OpenSettings))
-            .action(
-                "settings file (JSON)",
-                Box::new(zed_actions::OpenSettingsFile),
-            );
-        let menu = match check_for_updates {
-            Some(action) => menu.action("check for updates", action),
-            None => menu,
-        };
-        menu.action("about noah", Box::new(zed_actions::About))
-    })
 }
 
 impl Workspace {
@@ -725,54 +591,54 @@ impl Workspace {
                 )
             })
             .child(
-                PopoverMenu::new("settings-menu")
-                    .full_width(true)
-                    .trigger_with_tooltip(
-                        ButtonLike::new("settings")
-                            .full_width()
-                            .height(px(49.).into())
+                ButtonLike::new("settings")
+                    .full_width()
+                    .height(px(49.).into())
+                    .child(
+                        v_flex()
+                            .relative()
+                            .w_full()
+                            .items_center()
+                            .gap(px(2.))
+                            .text_color(noah_palette::rail_settings_text())
                             .child(
-                                v_flex()
-                                    .relative()
-                                    .w_full()
-                                    .items_center()
-                                    .gap(px(2.))
-                                    .text_color(noah_palette::rail_settings_text())
-                                    .child(
-                                        Icon::new(IconName::RoomSettings)
-                                            .size(IconSize::Custom(rems_from_px(17_f32)))
-                                            .color(Color::Custom(
-                                                noah_palette::rail_settings_text(),
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .line_height(px(16.))
-                                            .child("settings"),
-                                    )
-                                    // Focus and silent mode live in this menu, so
-                                    // notices they hold are flagged here.
-                                    .when(notices_held, |this| {
-                                        this.child(
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .right(px(13.))
-                                                .size(px(6.))
-                                                .rounded_full()
-                                                .bg(noah_palette::rail_text()),
-                                        )
-                                    }),
-                            ),
-                        Tooltip::text(if notices_held {
-                            noah_i18n::t(cx, "settings · notices are waiting")
-                        } else {
-                            noah_i18n::t(cx, "settings")
-                        }),
+                                Icon::new(IconName::RoomSettings)
+                                    .size(IconSize::Custom(rems_from_px(17_f32)))
+                                    .color(Color::Custom(noah_palette::rail_settings_text())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .child("settings"),
+                            )
+                            // Focus and silent mode live in this menu, so
+                            // notices they hold are flagged here.
+                            .when(notices_held, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .right(px(13.))
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(noah_palette::rail_text()),
+                                )
+                            }),
                     )
-                    .anchor(gpui::Anchor::BottomLeft)
-                    .menu(|window, cx| Some(settings_menu(window, cx))),
+                    .tooltip(move |_window, cx| {
+                        Tooltip::simple(
+                            if notices_held {
+                                noah_i18n::t(cx, "settings · notices are waiting")
+                            } else {
+                                noah_i18n::t(cx, "settings")
+                            },
+                            cx,
+                        )
+                    })
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(zed_actions::OpenSettings), cx);
+                    }),
             );
 
         // The photo shows through a dark veil that lifts around the lotus,

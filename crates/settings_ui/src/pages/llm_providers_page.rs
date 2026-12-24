@@ -14,9 +14,8 @@ use settings::{
 };
 use ui::{
     ButtonLink, Checkbox, ConfiguredApiCard, ContextMenu, Divider, DividerColor, DropdownMenu,
-    DropdownStyle, IconPosition, PopoverMenu, ToggleState, prelude::*,
+    DropdownStyle, IconPosition, ToggleState, prelude::*,
 };
-use util::ResultExt as _;
 
 use crate::SettingsWindow;
 use crate::components::SettingsInputField;
@@ -81,61 +80,36 @@ pub(crate) fn render_add_llm_provider_popover(
         .tab_index(0)
         .tab_stop(true);
 
-    let settings_window = cx.entity().downgrade();
-
-    PopoverMenu::new("add-llm-provider-popover")
-        .trigger(
-            Button::new("add-llm-provider", "Add Provider")
-                .style(ButtonStyle::Outlined)
-                .track_focus(&focus_handle)
-                .label_size(LabelSize::Small)
-                .start_icon(
-                    Icon::new(IconName::Plus)
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                ),
-        )
-        .anchor(gpui::Anchor::TopRight)
-        .offset(gpui::Point {
-            x: px(0.0),
-            y: px(2.0),
-        })
-        .menu(move |window, cx| {
-            let settings_window = settings_window.clone();
-            Some(ContextMenu::build(window, cx, move |menu, _window, _cx| {
-                menu.header("Compatible APIs")
-                    .entry("OpenAI", None, {
-                        let settings_window = settings_window.clone();
-                        move |window, cx| {
-                            settings_window
-                                .update(cx, |this, cx| {
-                                    open_llm_provider_form(
-                                        this,
-                                        CompatibleProviderKind::OpenAi,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .log_err();
-                        }
-                    })
-                    .entry("Anthropic", None, {
-                        let settings_window = settings_window;
-                        move |window, cx| {
-                            settings_window
-                                .update(cx, |this, cx| {
-                                    open_llm_provider_form(
-                                        this,
-                                        CompatibleProviderKind::Anthropic,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .log_err();
-                        }
-                    })
+    // Both choices sit in the page rather than behind a pop-up menu.
+    let add_button = |id: &'static str, label: &'static str, kind: CompatibleProviderKind| {
+        Button::new(id, label)
+            .style(ButtonStyle::Outlined)
+            .label_size(LabelSize::Small)
+            .start_icon(
+                Icon::new(IconName::Plus)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                open_llm_provider_form(this, kind, window, cx);
             }))
-        })
+    };
+
+    h_flex()
+        .gap_1()
+        .child(
+            add_button(
+                "add-openai-compatible-provider",
+                "Add OpenAI-compatible",
+                CompatibleProviderKind::OpenAi,
+            )
+            .track_focus(&focus_handle),
+        )
+        .child(add_button(
+            "add-anthropic-compatible-provider",
+            "Add Anthropic-compatible",
+            CompatibleProviderKind::Anthropic,
+        ))
 }
 
 fn render_provider_section(

@@ -31,6 +31,7 @@ collections.workspace = true
 context_server.workspace = true
 copilot.workspace = true
 copilot_ui.workspace = true
+db.workspace = true
 cpal.workspace = true
 edit_prediction.workspace = true
 edit_prediction_ui.workspace = true

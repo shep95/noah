@@ -311,22 +311,26 @@ fn render_skill_row(
                             let Some(original_window) = settings_window.original_window else {
                                 return;
                             };
-                            original_window
-                                .update(cx, |multi_workspace, original_window, cx| {
-                                    let workspace = multi_workspace.workspace().clone();
-                                    workspace.update(cx, |workspace, cx| {
-                                        workspace
-                                            .open_abs_path(
-                                                skill_file_path,
-                                                Default::default(),
-                                                original_window,
-                                                cx,
-                                            )
-                                            .detach_and_log_err(cx);
-                                    });
-                                })
-                                .log_err();
-                            window.remove_window();
+                            // Deferred: a settings tab lives in this window, which is
+                            // mid-update while the tab handles a click.
+                            cx.defer(move |cx| {
+                                original_window
+                                    .update(cx, move |multi_workspace, original_window, cx| {
+                                        let workspace = multi_workspace.workspace().clone();
+                                        workspace.update(cx, |workspace, cx| {
+                                            workspace
+                                                .open_abs_path(
+                                                    skill_file_path,
+                                                    Default::default(),
+                                                    original_window,
+                                                    cx,
+                                                )
+                                                .detach_and_log_err(cx);
+                                        });
+                                    })
+                                    .log_err();
+                            });
+                            settings_window.close_own_window(window);
                         })),
                 ),
         )

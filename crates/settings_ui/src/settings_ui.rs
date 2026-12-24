@@ -9,10 +9,11 @@ use editor::{Editor, EditorEvent};
 use futures::{StreamExt, channel::mpsc};
 use fuzzy::StringMatchCandidate;
 use gpui::{
-    Action, App, AsyncApp, ClipboardItem, DEFAULT_ADDITIONAL_WINDOW_SIZE, Div, Entity, FocusHandle,
-    Focusable, Global, KeyContext, ListState, ReadGlobal as _, Role, ScrollHandle, Stateful,
-    Subscription, Task, TitlebarOptions, UniformListScrollHandle, WeakEntity, Window, WindowBounds,
-    WindowHandle, WindowOptions, actions, div, list, point, prelude::*, px, uniform_list,
+    Action, App, AsyncApp, ClipboardItem, DEFAULT_ADDITIONAL_WINDOW_SIZE, Div, Entity,
+    EventEmitter, FocusHandle, Focusable, Global, KeyContext, ListState, ReadGlobal as _, Role,
+    ScrollHandle, Stateful, Subscription, Task, TitlebarOptions, UniformListScrollHandle,
+    WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, list, point,
+    prelude::*, px, uniform_list,
 };
 
 use language::Buffer;
@@ -46,6 +47,7 @@ use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
 use workspace::{
     AppState, MultiWorkspace, OpenOptions, OpenVisible, Workspace, WorkspaceSettings,
     client_side_decorations,
+    item::{Item, ItemEvent},
 };
 use zed_actions::{
     AGENT_SKILLS_SETTINGS_PATH, OpenProjectSettings, OpenSettings, OpenSettingsAt,
@@ -54,8 +56,8 @@ use zed_actions::{
 
 use crate::components::{
     EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
-    SettingsSectionHeader, font_picker, icon_theme_picker, language_picker, language_picker_label, render_ollama_model_picker,
-    text_field_a11y_state, theme_picker,
+    SettingsSectionHeader, font_picker, icon_theme_picker, language_picker, language_picker_label,
+    render_ollama_model_picker, text_field_a11y_state, theme_picker,
 };
 use crate::pages::{
     CustomAgentForm, LlmProviderForm, McpServerForm, render_input_audio_device_dropdown,
@@ -468,18 +470,22 @@ pub fn init(cx: &mut App) {
             .register_action(|_, _: &zed_actions::ChooseBackgroundImage, window, cx| {
                 choose_wallpaper(window, cx);
             })
-            .register_action(|_, action: &zed_actions::UseBundledBackground, window, cx| {
-                use_bundled_wallpaper(action.name.clone(), window, cx);
-            })
+            .register_action(
+                |_, action: &zed_actions::UseBundledBackground, window, cx| {
+                    use_bundled_wallpaper(action.name.clone(), window, cx);
+                },
+            )
             .register_action(|_, _: &zed_actions::ReplaceShepherdBrain, window, cx| {
                 replace_shepherd_brain(window, cx);
             })
             .register_action(|_, _: &zed_actions::UseBuiltInShepherdBrain, window, cx| {
                 use_built_in_shepherd_brain(window, cx);
             })
-            .register_action(|workspace, _: &zed_actions::WriteShepherdBrain, window, cx| {
-                write_shepherd_brain(workspace, window, cx);
-            })
+            .register_action(
+                |workspace, _: &zed_actions::WriteShepherdBrain, window, cx| {
+                    write_shepherd_brain(workspace, window, cx);
+                },
+            )
             .register_action(|_, action: &OpenSettingsAt, window, cx| {
                 let window_handle = window.window_handle().downcast::<MultiWorkspace>();
                 open_settings_editor_at_target(
@@ -867,6 +873,66 @@ fn open_settings_editor_with(
 ) {
     telemetry::event!("Settings Viewed");
 
+    // Settings open as a tab of the IDE window, so they sit in the work
+    // rather than in a window of their own. Only with no IDE window open is
+    // there a separate settings window.
+    let ide_window = workspace_handle
+        .or_else(|| {
+            cx.active_window()
+                .and_then(|window| window.downcast::<MultiWorkspace>())
+        })
+        .or_else(|| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<MultiWorkspace>())
+        });
+    if let Some(ide_window) = ide_window {
+        // Deferred so the caller's workspace is off the stack. The window is
+        // entered without leasing its root, because building the settings view
+        // reads every workspace, this window's included.
+        cx.defer(move |cx| {
+            cx.update_window(ide_window.into(), |root, window, cx| {
+                let multi_workspace = root
+                    .downcast::<MultiWorkspace>()
+                    .map_err(|_| anyhow::anyhow!("not an IDE window"))?;
+                let workspace = multi_workspace.read(cx).workspace().clone();
+                let existing = workspace
+                    .read(cx)
+                    .items_of_type::<SettingsWindow>(cx)
+                    .next();
+                let settings_tab = match existing {
+                    Some(existing) => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.activate_item(&existing, true, true, window, cx);
+                        });
+                        existing
+                    }
+                    None => {
+                        let settings_tab =
+                            cx.new(|cx| SettingsWindow::new_in_tab(Some(ide_window), window, cx));
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.add_item_to_active_pane(
+                                Box::new(settings_tab.clone()),
+                                None,
+                                true,
+                                window,
+                                cx,
+                            );
+                        });
+                        settings_tab
+                    }
+                };
+                settings_tab.update(cx, |settings_tab, cx| {
+                    callback(settings_tab, window, cx);
+                });
+                anyhow::Ok(())
+            })
+            .flatten()
+            .log_err();
+        });
+        return;
+    }
+
     let existing_window = cx
         .windows()
         .into_iter()
@@ -966,6 +1032,12 @@ fn active_language_mut() -> Option<std::sync::RwLockWriteGuard<'static, Option<S
 
 pub struct SettingsWindow {
     title_bar: Option<Entity<PlatformTitleBar>>,
+    /// Shown as a tab in an IDE window rather than as a window of its own,
+    /// so it must neither draw window chrome nor close the window it is in.
+    hosted_in_tab: bool,
+    /// The page last saved as the tab's place, so it is written only when
+    /// it changes.
+    remembered_page: Option<&'static str>,
     original_window: Option<WindowHandle<MultiWorkspace>>,
     files: Vec<(SettingsUiFile, FocusHandle)>,
     worktree_root_dirs: HashMap<WorktreeId, String>,
@@ -2058,6 +2130,8 @@ impl SettingsWindow {
 
         let mut this = Self {
             title_bar,
+            hosted_in_tab: false,
+            remembered_page: None,
             original_window,
 
             worktree_root_dirs: HashMap::default(),
@@ -4052,23 +4126,27 @@ impl SettingsWindow {
                         div().pr_2().pb_1().child(
                             Button::new("manage-trust", "Manage Trust")
                                 .style(ButtonStyle::Tinted(ui::TintColor::Warning))
-                                .on_click(cx.listener(move |_this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(original_window) = original_window {
-                                        original_window
-                                            .update(cx, |multi_workspace, window, cx| {
-                                                multi_workspace
-                                                    .workspace()
-                                                    .update(cx, |workspace, cx| {
-                                                        workspace
-                                                            .show_worktree_trust_security_modal(
-                                                                true, window, cx,
-                                                            );
-                                                    });
-                                            })
-                                            .log_err();
+                                        // Deferred: in a tab, that window is the
+                                        // one being updated right now.
+                                        cx.defer(move |cx| {
+                                            original_window
+                                                .update(cx, |multi_workspace, window, cx| {
+                                                    multi_workspace.workspace().update(
+                                                        cx,
+                                                        |workspace, cx| {
+                                                            workspace
+                                                                .show_worktree_trust_security_modal(
+                                                                    true, window, cx,
+                                                                );
+                                                        },
+                                                    );
+                                                })
+                                                .log_err();
+                                        });
                                     }
-                                    // Close the settings window
-                                    window.remove_window();
+                                    this.close_own_window(window);
                                 })),
                         ),
                     )
@@ -4202,24 +4280,27 @@ impl SettingsWindow {
                 let Some(original_window) = self.original_window else {
                     return;
                 };
-                original_window
-                    .update(cx, |multi_workspace, window, cx| {
-                        multi_workspace
-                            .workspace()
-                            .clone()
-                            .update(cx, |workspace, cx| {
-                                workspace
-                                    .with_local_or_wsl_workspace(
-                                        window,
-                                        cx,
-                                        open_user_settings_in_workspace,
-                                    )
-                                    .detach();
-                            });
-                    })
-                    .ok();
+                // Deferred: in a tab, that window is the one being updated now.
+                cx.defer(move |cx| {
+                    original_window
+                        .update(cx, |multi_workspace, window, cx| {
+                            multi_workspace
+                                .workspace()
+                                .clone()
+                                .update(cx, |workspace, cx| {
+                                    workspace
+                                        .with_local_or_wsl_workspace(
+                                            window,
+                                            cx,
+                                            open_user_settings_in_workspace,
+                                        )
+                                        .detach();
+                                });
+                        })
+                        .ok();
+                });
 
-                window.remove_window();
+                self.close_own_window(window);
             }
             SettingsUiFile::Project((worktree_id, path)) => {
                 let settings_path = path.join(paths::local_settings_file_relative_path());
@@ -4269,41 +4350,44 @@ impl SettingsWindow {
                 // TODO: move zed::open_local_file() APIs to this crate, and
                 // re-implement the "initial_contents" behavior
                 let workspace_weak = corresponding_workspace.downgrade();
-                workspace_window
-                    .update(cx, |_, window, cx| {
-                        cx.spawn_in(window, async move |_, cx| {
-                            if let Some(create_task) = create_task {
-                                create_task.await.ok()?;
-                            };
+                // Deferred: in a tab, that window may be the one being updated now.
+                cx.defer(move |cx| {
+                    workspace_window
+                        .update(cx, |_, window, cx| {
+                            cx.spawn_in(window, async move |_, cx| {
+                                if let Some(create_task) = create_task {
+                                    create_task.await.ok()?;
+                                };
 
-                            workspace_weak
-                                .update_in(cx, |workspace, window, cx| {
-                                    workspace.open_path(
-                                        (worktree_id, settings_path.clone()),
-                                        None,
-                                        true,
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .ok()?
-                                .await
-                                .log_err()?;
+                                workspace_weak
+                                    .update_in(cx, |workspace, window, cx| {
+                                        workspace.open_path(
+                                            (worktree_id, settings_path.clone()),
+                                            None,
+                                            true,
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                    .ok()?
+                                    .await
+                                    .log_err()?;
 
-                            workspace_weak
-                                .update_in(cx, |_, window, cx| {
-                                    window.activate_window();
-                                    cx.notify();
-                                })
-                                .ok();
+                                workspace_weak
+                                    .update_in(cx, |_, window, cx| {
+                                        window.activate_window();
+                                        cx.notify();
+                                    })
+                                    .ok();
 
-                            Some(())
+                                Some(())
+                            })
+                            .detach();
                         })
-                        .detach();
-                    })
-                    .ok();
+                        .ok();
+                });
 
-                window.remove_window();
+                self.close_own_window(window);
             }
             SettingsUiFile::Server(_) => {
                 // Server files are not editable
@@ -4623,88 +4707,201 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme_settings::setup_ui_font(window, cx);
 
-        client_side_decorations(
-            v_flex()
-                .text_color(cx.theme().colors().text)
-                .size_full()
-                .children(self.title_bar.clone())
-                .child(
-                    div()
-                        .id("settings-window")
-                        .key_context("SettingsWindow")
-                        .track_focus(&self.focus_handle)
-                        .on_action(cx.listener(|this, _: &OpenCurrentFile, window, cx| {
-                            this.open_current_settings_file(window, cx);
-                        }))
-                        .on_action(|_: &Minimize, window, _cx| {
+        let content = v_flex()
+            .text_color(cx.theme().colors().text)
+            .size_full()
+            .children(self.title_bar.clone())
+            .child(
+                div()
+                    .id("settings-window")
+                    .key_context(if self.hosted_in_tab {
+                        "SettingsWindow in_tab"
+                    } else {
+                        "SettingsWindow"
+                    })
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(|this, _: &OpenCurrentFile, window, cx| {
+                        this.open_current_settings_file(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &Minimize, window, _cx| {
+                        if !this.hosted_in_tab {
                             window.minimize_window();
-                        })
-                        .on_action(cx.listener(|this, _: &search::FocusSearch, window, cx| {
-                            this.search_bar.focus_handle(cx).focus(window, cx);
-                        }))
-                        .on_action(cx.listener(|this, _: &ToggleFocusNav, window, cx| {
-                            if this
-                                .navbar_focus_handle
-                                .focus_handle(cx)
-                                .contains_focused(window, cx)
-                            {
-                                this.open_and_scroll_to_navbar_entry(
-                                    this.navbar_entry,
-                                    None,
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                            } else {
-                                this.focus_and_scroll_to_nav_entry(this.navbar_entry, window, cx);
-                            }
-                        }))
-                        .on_action(cx.listener(
-                            |this, FocusFile(file_index): &FocusFile, window, cx| {
-                                this.focus_file_at_index(*file_index as usize, window, cx);
-                            },
-                        ))
-                        .on_action(cx.listener(|this, _: &FocusNextFile, window, cx| {
-                            let next_index = usize::min(
-                                this.focused_file_index(window, cx) + 1,
-                                this.files.len().saturating_sub(1),
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &search::FocusSearch, window, cx| {
+                        this.search_bar.focus_handle(cx).focus(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleFocusNav, window, cx| {
+                        if this
+                            .navbar_focus_handle
+                            .focus_handle(cx)
+                            .contains_focused(window, cx)
+                        {
+                            this.open_and_scroll_to_navbar_entry(
+                                this.navbar_entry,
+                                None,
+                                true,
+                                window,
+                                cx,
                             );
-                            this.focus_file_at_index(next_index, window, cx);
-                        }))
-                        .on_action(cx.listener(|this, _: &FocusPreviousFile, window, cx| {
-                            let prev_index = this.focused_file_index(window, cx).saturating_sub(1);
-                            this.focus_file_at_index(prev_index, window, cx);
-                        }))
-                        .on_action(cx.listener(|this, _: &menu::SelectNext, window, cx| {
-                            if this
-                                .search_bar
-                                .focus_handle(cx)
-                                .contains_focused(window, cx)
-                            {
-                                this.focus_and_scroll_to_first_visible_nav_entry(window, cx);
-                            } else {
-                                window.focus_next(cx);
-                            }
-                        }))
-                        .on_action(|_: &menu::SelectPrevious, window, cx| {
-                            window.focus_prev(cx);
-                        })
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .min_h_0()
-                        .font(ui_font)
-                        .bg(cx.theme().colors().background)
-                        .text_color(cx.theme().colors().text)
-                        .when(!cfg!(target_os = "macos"), |this| {
-                            this.border_t_1().border_color(cx.theme().colors().border)
-                        })
-                        .child(self.render_nav(window, cx))
-                        .child(self.render_page(window, cx)),
-                ),
-            window,
-            cx,
-        )
+                        } else {
+                            this.focus_and_scroll_to_nav_entry(this.navbar_entry, window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(
+                        |this, FocusFile(file_index): &FocusFile, window, cx| {
+                            this.focus_file_at_index(*file_index as usize, window, cx);
+                        },
+                    ))
+                    .on_action(cx.listener(|this, _: &FocusNextFile, window, cx| {
+                        let next_index = usize::min(
+                            this.focused_file_index(window, cx) + 1,
+                            this.files.len().saturating_sub(1),
+                        );
+                        this.focus_file_at_index(next_index, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &FocusPreviousFile, window, cx| {
+                        let prev_index = this.focused_file_index(window, cx).saturating_sub(1);
+                        this.focus_file_at_index(prev_index, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &menu::SelectNext, window, cx| {
+                        if this
+                            .search_bar
+                            .focus_handle(cx)
+                            .contains_focused(window, cx)
+                        {
+                            this.focus_and_scroll_to_first_visible_nav_entry(window, cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }))
+                    .on_action(|_: &menu::SelectPrevious, window, cx| {
+                        window.focus_prev(cx);
+                    })
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .font(ui_font)
+                    .bg(cx.theme().colors().background)
+                    .text_color(cx.theme().colors().text)
+                    .when(!cfg!(target_os = "macos"), |this| {
+                        this.border_t_1().border_color(cx.theme().colors().border)
+                    })
+                    .child(self.render_nav(window, cx))
+                    .child(self.render_page(window, cx)),
+            );
+        if self.hosted_in_tab {
+            self.remember_page(cx);
+            return content.into_any_element();
+        }
+        client_side_decorations(content, window, cx).into_any_element()
+    }
+}
+
+impl SettingsWindow {
+    fn new_in_tab(
+        original_window: Option<WindowHandle<MultiWorkspace>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new(original_window, window, cx);
+        this.title_bar = None;
+        this.hosted_in_tab = true;
+        let remembered_page = db::kvp::KeyValueStore::global(cx)
+            .read_kvp(SETTINGS_TAB_PAGE_KEY)
+            .log_err()
+            .flatten();
+        if let Some(remembered_page) = remembered_page
+            && let Some(navbar_entry_index) = this.navbar_entries.iter().position(|entry| {
+                entry.is_root && entry.title.eq_ignore_ascii_case(&remembered_page)
+            })
+        {
+            this.open_and_scroll_to_navbar_entry(navbar_entry_index, None, false, window, cx);
+        }
+        this
+    }
+
+    /// Saves the page the tab shows, so the next settings tab opens there.
+    fn remember_page(&mut self, cx: &App) {
+        let Some(page) = self.pages.get(self.current_page_index()) else {
+            return;
+        };
+        if self.remembered_page == Some(page.title) {
+            return;
+        }
+        self.remembered_page = Some(page.title);
+        let key_value_store = db::kvp::KeyValueStore::global(cx);
+        let title = page.title.to_string();
+        db::write_and_log(cx, move || async move {
+            key_value_store
+                .write_kvp(SETTINGS_TAB_PAGE_KEY.to_string(), title)
+                .await
+        });
+    }
+
+    /// Runs an action in the IDE window these settings belong to: the one
+    /// the tab sits in, or the one a separate settings window came from.
+    pub(crate) fn dispatch_in_ide(
+        &self,
+        action: Box<dyn Action>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.hosted_in_tab {
+            window.dispatch_action(action, cx);
+            return;
+        }
+        let Some(original_window) = self.original_window else {
+            return;
+        };
+        cx.defer(move |cx| {
+            original_window
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    window.dispatch_action(action, cx);
+                })
+                .log_err();
+        });
+    }
+
+    /// Closes the settings window after handing off to the IDE, as when its
+    /// JSON file opens there. A settings tab stays open: the window it is in
+    /// is the IDE itself.
+    pub(crate) fn close_own_window(&self, window: &mut Window) {
+        if !self.hosted_in_tab {
+            window.remove_window();
+        }
+    }
+}
+
+const SETTINGS_TAB_PAGE_KEY: &str = "settings_tab_page";
+
+impl Focusable for SettingsWindow {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EventEmitter<ItemEvent> for SettingsWindow {}
+
+impl Item for SettingsWindow {
+    type Event = ItemEvent;
+
+    fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
+        "settings".into()
+    }
+
+    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
+        Some(Icon::new(IconName::RoomSettings))
+    }
+
+    fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
+        f(*event)
+    }
+
+    fn show_toolbar(&self) -> bool {
+        false
     }
 }
 
@@ -4811,7 +5008,10 @@ pub(crate) fn replace_shepherd_brain(window: &mut Window, cx: &mut App) {
                         path.display()
                     ),
                 ),
-                Err(error) => ("noah couldn't use that file as shepherd's brain", format!("{error:#}")),
+                Err(error) => (
+                    "noah couldn't use that file as shepherd's brain",
+                    format!("{error:#}"),
+                ),
             };
             let answer = cx.update(|window, cx| {
                 window.prompt(gpui::PromptLevel::Info, title, Some(&detail), &["ok"], cx)
@@ -4823,8 +5023,8 @@ pub(crate) fn replace_shepherd_brain(window: &mut Window, cx: &mut App) {
 }
 
 fn install_brain_file(source: &std::path::Path) -> Result<PathBuf> {
-    let metadata = std::fs::metadata(source)
-        .with_context(|| format!("couldn't read {}", source.display()))?;
+    let metadata =
+        std::fs::metadata(source).with_context(|| format!("couldn't read {}", source.display()))?;
     if !metadata.is_file() || metadata.len() == 0 {
         anyhow::bail!("choose a text file with something in it");
     }
@@ -4864,8 +5064,7 @@ pub(crate) fn write_shepherd_brain(
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("couldn't create {}", parent.display()))?;
             }
-            std::fs::write(&path, "")
-                .with_context(|| format!("couldn't create {}", path.display()))
+            std::fs::write(&path, "").with_context(|| format!("couldn't create {}", path.display()))
         })();
         if let Err(error) = created {
             let detail = format!("{error:#}");
@@ -4992,7 +5191,8 @@ fn use_bundled_wallpaper(name: String, window: &mut Window, cx: &mut App) {
         .map(|bytes| bytes.into_owned());
     window
         .spawn(cx, async move |cx| {
-            let bytes = bytes.with_context(|| format!("noah doesn't include a background named {name}"))?;
+            let bytes =
+                bytes.with_context(|| format!("noah doesn't include a background named {name}"))?;
             let stored = cx
                 .background_spawn(async move { store_wallpaper_bytes(&bytes) })
                 .await?;
@@ -5006,19 +5206,19 @@ fn use_bundled_wallpaper(name: String, window: &mut Window, cx: &mut App) {
 }
 
 fn store_wallpaper(source: &std::path::Path) -> Result<PathBuf> {
-    let metadata = std::fs::metadata(source)
-        .with_context(|| format!("couldn't read {}", source.display()))?;
+    let metadata =
+        std::fs::metadata(source).with_context(|| format!("couldn't read {}", source.display()))?;
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_WALLPAPER_BYTES {
         anyhow::bail!("choose an image file smaller than 64 MB");
     }
-    let bytes = std::fs::read(source)
-        .with_context(|| format!("couldn't read {}", source.display()))?;
+    let bytes =
+        std::fs::read(source).with_context(|| format!("couldn't read {}", source.display()))?;
     store_wallpaper_bytes(&bytes)
 }
 
 fn store_wallpaper_bytes(bytes: &[u8]) -> Result<PathBuf> {
-    let sanitized = theme::sanitize_wallpaper_image(bytes)
-        .context("that file isn't an image noah can read")?;
+    let sanitized =
+        theme::sanitize_wallpaper_image(bytes).context("that file isn't an image noah can read")?;
 
     let directory = paths::config_dir().join("wallpapers");
     std::fs::create_dir_all(&directory)?;
@@ -5751,6 +5951,8 @@ pub mod test {
             };
             Self {
                 title_bar: None,
+                hosted_in_tab: false,
+                remembered_page: None,
                 original_window: None,
                 worktree_root_dirs: HashMap::default(),
                 files: Vec::default(),
@@ -5890,6 +6092,8 @@ pub mod test {
 
         let mut settings_window = SettingsWindow {
             title_bar: None,
+            hosted_in_tab: false,
+            remembered_page: None,
             original_window: None,
             worktree_root_dirs: HashMap::default(),
             files: Vec::default(),
@@ -6821,7 +7025,7 @@ pub mod test {
     }
 
     #[gpui::test]
-    async fn test_open_skill_creator_action_opens_settings_window_at_sub_page(
+    async fn test_open_skill_creator_action_opens_settings_tab_at_sub_page(
         cx: &mut gpui::TestAppContext,
     ) {
         use project::Project;
@@ -6886,28 +7090,36 @@ pub mod test {
 
         cx.run_until_parked();
 
-        let settings_window = cx
-            .update(|_, cx| {
-                cx.windows()
-                    .into_iter()
-                    .find_map(|window| window.downcast::<SettingsWindow>())
+        let settings_tab = multi_workspace
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .items_of_type::<SettingsWindow>(cx)
+                    .next()
             })
-            .expect("dispatching agent::OpenSkillCreator should open the settings window");
+            .expect("dispatching agent::OpenSkillCreator should open the settings tab");
 
-        settings_window
-            .read_with(cx, |settings_window, _| {
-                let titles: Vec<_> = settings_window
-                    .sub_page_stack
-                    .iter()
-                    .map(|sub_page| sub_page.link.title.to_string())
-                    .collect();
-                assert_eq!(
-                    titles,
-                    ["Skills", "Create Skill"],
-                    "skill creator should be pushed on top of the skills page"
-                );
-            })
-            .unwrap();
+        settings_tab.read_with(cx, |settings_tab, _| {
+            assert!(settings_tab.hosted_in_tab);
+            let titles: Vec<_> = settings_tab
+                .sub_page_stack
+                .iter()
+                .map(|sub_page| sub_page.link.title.to_string())
+                .collect();
+            assert_eq!(
+                titles,
+                ["Skills", "Create Skill"],
+                "skill creator should be pushed on top of the skills page"
+            );
+        });
+        assert!(
+            cx.update(|_, cx| cx
+                .windows()
+                .into_iter()
+                .all(|window| window.downcast::<SettingsWindow>().is_none())),
+            "settings should open in a tab, not a window of their own"
+        );
     }
 }
 
@@ -6933,7 +7145,10 @@ mod typo_search_tests {
             ("vim", "vim"),
             ("tab", "tabs"),
         ] {
-            assert!(word_matches_with_typos(query, word), "{query} should match {word}");
+            assert!(
+                word_matches_with_typos(query, word),
+                "{query} should match {word}"
+            );
         }
     }
 
@@ -6946,7 +7161,10 @@ mod typo_search_tests {
             ("zoom", "theme"),
             ("terminal", "tabs"),
         ] {
-            assert!(!word_matches_with_typos(query, word), "{query} should not match {word}");
+            assert!(
+                !word_matches_with_typos(query, word),
+                "{query} should not match {word}"
+            );
         }
     }
 

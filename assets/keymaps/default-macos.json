@@ -1623,12 +1623,20 @@
     },
   },
   {
-    "context": "SettingsWindow",
+    // Settings shown as a tab live in the IDE window, so these would close
+    // or minimize the whole IDE there.
+    "context": "SettingsWindow && !in_tab",
     "use_key_equivalents": true,
     "bindings": {
       "cmd-w": "workspace::CloseWindow",
       "escape": "workspace::CloseWindow",
       "cmd-m": "settings_editor::Minimize",
+    },
+  },
+  {
+    "context": "SettingsWindow",
+    "use_key_equivalents": true,
+    "bindings": {
       "cmd-f": "search::FocusSearch",
       "cmd-,": "settings_editor::OpenCurrentFile",
       "left": "settings_editor::ToggleFocusNav",

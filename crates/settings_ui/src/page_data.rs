@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 use strum::{EnumMessage, IntoDiscriminant as _, VariantArray};
 use theme::SystemAppearance;
 use ui::IntoElement;
+use util::ResultExt as _;
 
 use crate::{
     ActionLink, DynamicItem, PROJECT, SettingField, SettingItem, SettingsFieldMetadata,
@@ -64,6 +65,7 @@ macro_rules! concat_sections {
 
 pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     vec![
+        quick_access_page(cx),
         general_page(cx),
         appearance_page(),
         keymap_page(),
@@ -80,6 +82,253 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         network_page(),
         developer_page(cx),
     ]
+}
+
+/// What the rail's settings button used to hold in a pop-up menu: the rooms,
+/// tools and pages people reach for most, first in the settings tab.
+fn quick_access_page(cx: &App) -> SettingsPage {
+    fn link(
+        title: &'static str,
+        description: &'static str,
+        button_text: &'static str,
+        action: fn() -> Box<dyn gpui::Action>,
+    ) -> SettingsPageItem {
+        SettingsPageItem::ActionLink(ActionLink {
+            title: title.into(),
+            description: Some(description.into()),
+            button_text: button_text.into(),
+            on_click: Arc::new(move |settings_window, window, cx| {
+                settings_window.dispatch_in_ide(action(), window, cx);
+            }),
+            files: USER | PROJECT,
+        })
+    }
+
+    // These actions live in crates that settings do not depend on, so they
+    // are found by name.
+    fn named_link(
+        title: &'static str,
+        description: &'static str,
+        button_text: &'static str,
+        action_name: &'static str,
+    ) -> SettingsPageItem {
+        SettingsPageItem::ActionLink(ActionLink {
+            title: title.into(),
+            description: Some(description.into()),
+            button_text: button_text.into(),
+            on_click: Arc::new(move |settings_window, window, cx| {
+                if let Some(action) = cx.build_action(action_name, None).log_err() {
+                    settings_window.dispatch_in_ide(action, window, cx);
+                }
+            }),
+            files: USER | PROJECT,
+        })
+    }
+
+    let mut items = vec![
+        SettingsPageItem::SectionHeader("Rooms"),
+        link(
+            "Git Changes",
+            "Review and commit what changed in the project.",
+            "Open",
+            || Box::new(workspace::EnterChangesRoom),
+        ),
+        link(
+            "Mission Control",
+            "See what shepherd and the browser are doing right now.",
+            "Open",
+            || Box::new(workspace::EnterMissionRoom),
+        ),
+        link(
+            "Device Security",
+            "Check this computer's security.",
+            "Open",
+            || Box::new(workspace::EnterDeviceRoom),
+        ),
+        link(
+            "asherin.chat",
+            "Talk with shepherd outside the code.",
+            "Open",
+            || Box::new(zed_actions::OpenAsherinChat),
+        ),
+        link(
+            "asherin.search",
+            "Search the web from noah.",
+            "Open",
+            || Box::new(zed_actions::OpenAsherinSearch),
+        ),
+        link(
+            "asherin.ledger",
+            "Keep track of money in and out.",
+            "Open",
+            || Box::new(zed_actions::OpenAsherinLedger),
+        ),
+        link(
+            "Reading Room",
+            "Read saved articles and books.",
+            "Open",
+            || Box::new(zed_actions::OpenReadingRoom),
+        ),
+        SettingsPageItem::ActionLink(ActionLink {
+            title: "Studio".into(),
+            description: Some("Open the noah studio page in your web browser.".into()),
+            button_text: "Open".into(),
+            on_click: Arc::new(|_settings_window, _window, cx| {
+                if let Err(error) = workspace::open_studio(cx) {
+                    log::error!("could not open studio: {error}");
+                }
+            }),
+            files: USER | PROJECT,
+        }),
+        SettingsPageItem::SectionHeader("Quiet"),
+        link(
+            "Focus Mode",
+            "Hold notices while you work. Held notices put a dot on the rail's settings button.",
+            "Toggle",
+            || Box::new(zed_actions::ToggleFocusMode),
+        ),
+        link(
+            "Silent Mode",
+            "Hold every notice and sound until you turn it off.",
+            "Toggle",
+            || Box::new(zed_actions::ToggleSilentMode),
+        ),
+    ];
+
+    let pinned_sites = workspace::rail_apps::apps(cx);
+    if !pinned_sites.is_empty() {
+        items.push(SettingsPageItem::SectionHeader("Pinned Sites"));
+        for site in pinned_sites {
+            let url = site.url.clone();
+            items.push(SettingsPageItem::ActionLink(ActionLink {
+                title: site.name.into(),
+                description: Some(site.url.into()),
+                button_text: "Open".into(),
+                on_click: Arc::new(move |settings_window, window, cx| {
+                    settings_window.dispatch_in_ide(
+                        Box::new(zed_actions::OpenInBrowserRoom { url: url.clone() }),
+                        window,
+                        cx,
+                    );
+                }),
+                files: USER | PROJECT,
+            }));
+        }
+    }
+
+    items.extend([
+        SettingsPageItem::SectionHeader("Look"),
+        link(
+            "Appearance, Theme and Fonts",
+            "Change how noah looks.",
+            "Go",
+            || {
+                Box::new(zed_actions::OpenSettingsPage {
+                    page: "Appearance".into(),
+                    target: None,
+                })
+            },
+        ),
+        link("Language", "The language noah speaks.", "Go", || {
+            Box::new(zed_actions::OpenSettingsAt {
+                path: "language".into(),
+                target: None,
+            })
+        }),
+        SettingsPageItem::SectionHeader("shepherd"),
+        link(
+            "API Keys and Models",
+            "Connect the AI providers shepherd uses.",
+            "Go",
+            || {
+                Box::new(zed_actions::OpenSettingsAt {
+                    path: "llm_providers".into(),
+                    target: None,
+                })
+            },
+        ),
+        link(
+            "shepherd Settings",
+            "Everything about how shepherd works.",
+            "Go",
+            || {
+                Box::new(zed_actions::OpenSettingsPage {
+                    page: "AI".into(),
+                    target: None,
+                })
+            },
+        ),
+        SettingsPageItem::SectionHeader("Tools"),
+        link(
+            "Preview This File in the Browser",
+            "Show the open file in the browser room.",
+            "Preview",
+            || Box::new(zed_actions::PreviewFileInBrowser),
+        ),
+        named_link(
+            "Screenshot",
+            "Take a picture of the noah window.",
+            "Take",
+            "capture::TakeScreenshot",
+        ),
+        named_link(
+            "Download This File",
+            "Save a copy of the open file to your downloads.",
+            "Download",
+            "capture::DownloadFile",
+        ),
+        named_link(
+            "Download Project as Zip",
+            "Save the whole project as one zip file.",
+            "Download",
+            "capture::DownloadProjectZip",
+        ),
+        named_link(
+            "Record the Screen",
+            "Start or stop recording the noah window.",
+            "Toggle",
+            "capture::ToggleScreenRecording",
+        ),
+        named_link(
+            "Your Camera in Recordings",
+            "Show your camera in a corner of screen recordings.",
+            "Toggle",
+            "capture::ToggleCameraInRecordings",
+        ),
+        link(
+            "Keyboard Shortcuts",
+            "See and change every shortcut.",
+            "Open",
+            || Box::new(zed_actions::OpenKeymap),
+        ),
+        link("View Logs", "Open noah's log file.", "Open", || {
+            Box::new(workspace::OpenLog)
+        }),
+        link(
+            "Settings File (JSON)",
+            "Edit these settings as text.",
+            "Open",
+            || Box::new(zed_actions::OpenSettingsFile),
+        ),
+        SettingsPageItem::SectionHeader("noah"),
+        named_link(
+            "Check for Updates",
+            "See whether a newer noah is out.",
+            "Check",
+            "auto_update::Check",
+        ),
+        link("About noah", "Version and credits.", "Show", || {
+            Box::new(zed_actions::About)
+        }),
+        link("Donate", "Help keep noah going.", "Donate", || {
+            Box::new(workspace::OpenDonate)
+        }),
+    ]);
+
+    SettingsPage {
+        title: "Quick Access",
+        items: items.into_boxed_slice(),
+    }
 }
 
 fn developer_page(cx: &App) -> SettingsPage {
@@ -1556,7 +1805,6 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
-
     let items: Box<[SettingsPageItem]> = concat_sections!(
         theme_section(),
         buffer_font_section(),
@@ -1587,14 +1835,18 @@ fn keymap_page() -> SettingsPage {
                     let Some(original_window) = settings_window.original_window else {
                         return;
                     };
-                    original_window
-                        .update(cx, |_workspace, original_window, cx| {
-                            original_window
-                                .dispatch_action(zed_actions::OpenKeymap.boxed_clone(), cx);
-                            original_window.activate_window();
-                        })
-                        .ok();
-                    window.remove_window();
+                    // Deferred: a settings tab lives in this window, which is
+                    // mid-update while the tab handles a click.
+                    cx.defer(move |cx| {
+                        original_window
+                            .update(cx, move |_workspace, original_window, cx| {
+                                original_window
+                                    .dispatch_action(zed_actions::OpenKeymap.boxed_clone(), cx);
+                                original_window.activate_window();
+                            })
+                            .ok();
+                    });
+                    settings_window.close_own_window(window);
                 }),
                 files: USER,
             }),
@@ -8848,8 +9100,11 @@ fn ai_page(cx: &App) -> SettingsPage {
                         )
                         .ok();
                     }
+                    // Deferred: a settings tab lives in this window, which is
+                    // mid-update while the tab handles a click.
+                    cx.defer(move |cx| {
                     original_window
-                        .update(cx, |multi_workspace, original_window, cx| {
+                        .update(cx, move |multi_workspace, original_window, cx| {
                             multi_workspace.workspace().update(cx, |workspace, cx| {
                                 workspace
                                     .open_abs_path(path, Default::default(), original_window, cx)
@@ -8858,7 +9113,8 @@ fn ai_page(cx: &App) -> SettingsPage {
                             original_window.activate_window();
                         })
                         .ok();
-                    window.remove_window();
+                    });
+                    settings_window.close_own_window(window);
                 }),
                 files: USER,
             }),
@@ -8877,8 +9133,11 @@ fn ai_page(cx: &App) -> SettingsPage {
                     if !path.exists() {
                         std::fs::write(&path, agent::brain_text().as_bytes()).ok();
                     }
+                    // Deferred: a settings tab lives in this window, which is
+                    // mid-update while the tab handles a click.
+                    cx.defer(move |cx| {
                     original_window
-                        .update(cx, |multi_workspace, original_window, cx| {
+                        .update(cx, move |multi_workspace, original_window, cx| {
                             multi_workspace.workspace().update(cx, |workspace, cx| {
                                 workspace
                                     .open_abs_path(path, Default::default(), original_window, cx)
@@ -8887,7 +9146,8 @@ fn ai_page(cx: &App) -> SettingsPage {
                             original_window.activate_window();
                         })
                         .ok();
-                    window.remove_window();
+                    });
+                    settings_window.close_own_window(window);
                 }),
                 files: USER,
             }),

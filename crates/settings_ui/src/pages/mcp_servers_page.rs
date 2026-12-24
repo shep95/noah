@@ -11,8 +11,8 @@ use project::context_server_store::{
 use project::project_settings::ContextServerSettings;
 use settings::{ContextServerCommand, ContextServerSettingsContent, OAuthClientSettings};
 use ui::{
-    AiSettingItem, AiSettingItemSource, AiSettingItemStatus, ContextMenu, Divider, PopoverMenu,
-    Switch, ToggleState, Tooltip, prelude::*,
+    AiSettingItem, AiSettingItemSource, AiSettingItemStatus, Divider, Switch, ToggleState, Tooltip,
+    prelude::*,
 };
 use util::ResultExt as _;
 
@@ -525,7 +525,6 @@ pub(crate) fn render_add_server_popover(
     window: &mut Window,
     cx: &mut Context<SettingsWindow>,
 ) -> impl IntoElement {
-    let original_window = settings_window.original_window;
     // Stable handle so the button keeps focus state across renders and can show a
     // focus ring even when the page is opened (and the button auto-focused) via a
     // mouse click, where `focus_visible` styling is suppressed.
@@ -540,89 +539,56 @@ pub(crate) fn render_add_server_popover(
     } else {
         gpui::transparent_black()
     };
-    let settings_window = cx.entity().downgrade();
+    let add_button = |id: &'static str, label: &'static str| {
+        Button::new(id, label)
+            .style(ButtonStyle::Outlined)
+            .start_icon(
+                Icon::new(IconName::Plus)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .label_size(LabelSize::Small)
+    };
 
-    let popover = PopoverMenu::new("add-mcp-server-popover")
-        .trigger(
-            Button::new("add-mcp-server", "Add Server")
-                .style(ButtonStyle::Outlined)
-                .track_focus(&focus_handle)
-                .start_icon(
-                    Icon::new(IconName::Plus)
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                )
-                .label_size(LabelSize::Small),
+    // Every choice sits in the page rather than behind a pop-up menu.
+    h_flex()
+        .gap_1()
+        .child(
+            div()
+                .rounded_md()
+                .border_1()
+                .border_color(border_color)
+                .child(
+                    add_button("add-mcp-server", "Add Local Server")
+                        .track_focus(&focus_handle)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            open_mcp_server_form(this, McpTransport::Stdio, None, window, cx);
+                        })),
+                ),
         )
-        .anchor(gpui::Anchor::TopRight)
-        .menu({
-            move |window, cx| {
-                let settings_window = settings_window.clone();
-                Some(ContextMenu::build(window, cx, move |menu, _window, _cx| {
-                    menu.entry("Add Local Server", None, {
-                        let settings_window = settings_window.clone();
-                        move |window, cx| {
-                            settings_window
-                                .update(cx, |this, cx| {
-                                    open_mcp_server_form(
-                                        this,
-                                        McpTransport::Stdio,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .log_err();
+        .child(
+            add_button("add-remote-mcp-server", "Add Remote Server").on_click(cx.listener(
+                |this, _, window, cx| {
+                    open_mcp_server_form(this, McpTransport::Http, None, window, cx);
+                },
+            )),
+        )
+        .child(
+            Button::new("install-mcp-from-extensions", "Install from Extensions")
+                .style(ButtonStyle::Outlined)
+                .label_size(LabelSize::Small)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.dispatch_in_ide(
+                        zed_actions::Extensions {
+                            category_filter: Some(ExtensionCategoryFilter::ContextServers),
+                            id: None,
                         }
-                    })
-                    .entry("Add Remote Server", None, {
-                        let settings_window = settings_window.clone();
-                        move |window, cx| {
-                            settings_window
-                                .update(cx, |this, cx| {
-                                    open_mcp_server_form(
-                                        this,
-                                        McpTransport::Http,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .log_err();
-                        }
-                    })
-                    .separator()
-                    .entry("Install from Extensions", None, {
-                        move |_window, cx| {
-                            if let Some(original_window) = original_window.as_ref() {
-                                cx.activate(true);
-                                original_window
-                                    .update(cx, |_, window, cx| {
-                                        window.activate_window();
-                                        window.dispatch_action(
-                                            zed_actions::Extensions {
-                                                category_filter: Some(
-                                                    ExtensionCategoryFilter::ContextServers,
-                                                ),
-                                                id: None,
-                                            }
-                                            .boxed_clone(),
-                                            cx,
-                                        );
-                                    })
-                                    .log_err();
-                            }
-                        }
-                    })
-                }))
-            }
-        });
-
-    div()
-        .rounded_md()
-        .border_1()
-        .border_color(border_color)
-        .child(popover)
+                        .boxed_clone(),
+                        window,
+                        cx,
+                    );
+                })),
+        )
 }
 
 fn uninstall_server(
