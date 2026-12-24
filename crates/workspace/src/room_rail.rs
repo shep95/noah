@@ -608,12 +608,12 @@ impl Workspace {
                     is_active,
                     badge.filter(|_| !silent),
                 )
-                    .tooltip(move |_window, cx| {
-                        Tooltip::for_action(tooltip_label.clone(), &*room.action(), cx)
-                    })
-                    .on_click(cx.listener(move |workspace, _, window, cx| {
-                        workspace.enter_room(room, window, cx);
-                    }))
+                .tooltip(move |_window, cx| {
+                    Tooltip::for_action(tooltip_label.clone(), &*room.action(), cx)
+                })
+                .on_click(cx.listener(move |workspace, _, window, cx| {
+                    workspace.enter_room(room, window, cx);
+                }))
             };
 
         let action_entry = |id: &'static str,
@@ -810,7 +810,10 @@ impl Workspace {
                             .absolute()
                             .inset_0()
                             .size_full()
-                            .object_fit(gpui::ObjectFit::Cover),
+                            .object_fit(gpui::ObjectFit::Cover)
+                            // overflow_hidden clips to a square, so the photo
+                            // rounds its own corners to sit inside the card.
+                            .rounded(px(16.)),
                     )
                     .child(veil(0., 0.52, 0.4, 0.65))
                     .child(veil(0.52, 0.2, 0.65, 0.275))

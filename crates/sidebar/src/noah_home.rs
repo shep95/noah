@@ -48,11 +48,14 @@ impl NoahHome {
         })
         .detach();
         // The rail shows which room is open, so it redraws whenever the
-        // window's active workspace changes or opens a different room.
+        // window's active workspace changes or opens a different room. The
+        // multi-workspace observes this sidebar and notifies itself in turn,
+        // so redrawing on every one of its notifications would loop forever.
         if let Some(multi_workspace) = multi_workspace.upgrade() {
             cx.observe(&multi_workspace, |this, _, cx| {
-                this.observe_active_workspace(cx);
-                cx.notify();
+                if this.observe_active_workspace(cx) {
+                    cx.notify();
+                }
             })
             .detach();
         }
@@ -66,19 +69,21 @@ impl NoahHome {
         this
     }
 
-    fn observe_active_workspace(&mut self, cx: &mut Context<Self>) {
+    /// Returns whether the active workspace changed since the last call.
+    fn observe_active_workspace(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(workspace) = self.workspace(cx) else {
-            return;
+            return false;
         };
         if self
             .observed_workspace
             .as_ref()
             .is_some_and(|(id, _)| *id == workspace.entity_id())
         {
-            return;
+            return false;
         }
         let subscription = cx.observe(&workspace, |_, _, cx| cx.notify());
         self.observed_workspace = Some((workspace.entity_id(), subscription));
+        true
     }
 
     fn workspace(&self, cx: &App) -> Option<Entity<Workspace>> {

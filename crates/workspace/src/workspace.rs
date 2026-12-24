@@ -10086,6 +10086,9 @@ impl Render for Workspace {
                                     .size_full()
                                     .object_fit(ObjectFit::Cover)
                                     .opacity(0.86)
+                                    // overflow_hidden clips to a square, so the
+                                    // photo rounds its own corners.
+                                    .rounded(px(16.))
                             })
                             .child({
                                 let this = cx.entity();
