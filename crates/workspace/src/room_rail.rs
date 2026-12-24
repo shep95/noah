@@ -456,13 +456,22 @@ impl Workspace {
             }
         }
         let already_here = self.active_room(cx) == room;
+        // A panel zoomed to fill the card belongs to the room being left.
+        if self.zoomed_position.is_some() {
+            for dock in self.all_docks().map(Clone::clone) {
+                dock.update(cx, |dock, cx| dock.zoom_out(window, cx));
+            }
+            self.zoomed = None;
+            self.zoomed_position = None;
+            cx.emit(crate::Event::ZoomChanged);
+        }
         self.close_all_docks(window, cx);
         let Some(panel_name) = room.panel_name().filter(|_| !already_here) else {
             self.focus_center_pane(window, cx);
             return;
         };
 
-        for dock in self.all_docks() {
+        for dock in self.all_docks().map(Clone::clone) {
             let Some(panel_index) = dock
                 .read(cx)
                 .panel_index_for_persistent_name(panel_name, cx)
@@ -475,6 +484,17 @@ impl Workspace {
                 dock.active_panel().cloned()
             });
             if let Some(panel) = panel {
+                // shepherd is the room itself, so it fills the card the way
+                // the code does in the write room; its zoom button still
+                // puts it back beside the code.
+                if room == Room::Shepherd {
+                    // Dock::set_panel_zoomed would update this workspace,
+                    // which is mid-update here.
+                    panel.set_zoomed(true, window, cx);
+                    self.zoomed = Some(panel.to_any().downgrade());
+                    self.zoomed_position = Some(dock.read(cx).position());
+                    cx.emit(crate::Event::ZoomChanged);
+                }
                 panel.panel_focus_handle(cx).focus(window, cx);
             }
             break;

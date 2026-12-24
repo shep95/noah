@@ -4688,6 +4688,7 @@ impl ThreadView {
                                                 });
                                             })
                                     })
+                                    .child(self.render_clear_draft_button(cx))
                                     .child(self.render_follow_toggle(cx))
                                     .children(self.render_fast_mode_control(cx))
                                     .children(self.render_thinking_control(cx)),
@@ -4707,6 +4708,7 @@ impl ThreadView {
                                             .children(self.model_selector.clone()),
                                     })
                                     .children(self.render_voice_buttons(cx))
+                                    .child(self.render_commands_button(cx))
                                     .children(self.render_sharpen_hint(cx))
                                     .child(self.render_sharpen_button(cx))
                                     .child(self.render_send_button(cx)),
@@ -6677,6 +6679,37 @@ impl ThreadView {
                 }))
                 .into_any_element()
         }
+    }
+
+    fn render_clear_draft_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let draft_is_empty = self.message_editor.read(cx).is_empty(cx);
+        IconButton::new("composer-clear-draft", IconName::XCircle)
+            .icon_size(IconSize::Small)
+            .icon_color(Color::Muted)
+            .disabled(draft_is_empty)
+            .tooltip(Tooltip::text("clear draft"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.message_editor.update(cx, |editor, cx| editor.clear(window, cx));
+                this.message_editor.focus_handle(cx).focus(window, cx);
+            }))
+    }
+
+    fn render_commands_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let draft_is_empty = self.message_editor.read(cx).is_empty(cx);
+        IconButton::new("composer-commands", IconName::Slash)
+            .icon_size(IconSize::Small)
+            .icon_color(Color::Muted)
+            .disabled(!draft_is_empty)
+            .tooltip(Tooltip::text(if draft_is_empty {
+                "commands"
+            } else {
+                "commands go at the start of a message; clear the draft to pick one"
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.message_editor.focus_handle(cx).focus(window, cx);
+                this.message_editor
+                    .update(cx, |editor, cx| editor.trigger_command_menu(window, cx));
+            }))
     }
 
     fn render_add_context_button(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

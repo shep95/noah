@@ -954,6 +954,14 @@ impl MessageEditor {
         self.insert_context_prefix("@", window, cx);
     }
 
+    /// Slash commands are only read at the start of a message, so this
+    /// opens their menu on an empty draft and does nothing otherwise.
+    pub fn trigger_command_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_empty(cx) {
+            self.insert_context_prefix("/", window, cx);
+        }
+    }
+
     pub fn insert_context_type(
         &mut self,
         context_keyword: &str,
