@@ -231,6 +231,12 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         None
     }
 
+    /// The room rail entry this tab is, such as "plugins" or "settings", so
+    /// the rail lights it while the tab is in front.
+    fn rail_entry(&self) -> Option<&'static str> {
+        None
+    }
+
     /// (model id, Item)
     fn for_each_project_item(
         &self,
@@ -488,6 +494,7 @@ pub trait ItemHandle: 'static + Send {
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString>;
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent>;
     fn telemetry_event_text(&self, cx: &App) -> Option<&'static str>;
+    fn rail_entry(&self, cx: &App) -> Option<&'static str>;
     fn dragged_tab_content(
         &self,
         params: TabContentParams,
@@ -624,6 +631,10 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn telemetry_event_text(&self, cx: &App) -> Option<&'static str> {
         self.read(cx).telemetry_event_text()
+    }
+
+    fn rail_entry(&self, cx: &App) -> Option<&'static str> {
+        self.read(cx).rail_entry()
     }
 
     fn tab_content(&self, params: TabContentParams, window: &Window, cx: &App) -> AnyElement {

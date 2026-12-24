@@ -529,12 +529,26 @@ impl Workspace {
             |folder: std::path::PathBuf| room_folder.as_deref() == Some(folder.as_path());
         let pages_here = is_this_room(paths::pages_directory());
         let board_here = is_this_room(paths::board_directory());
+        // A tab such as the plugins page or settings is a place of its own:
+        // its entry lights, and the editor doesn't, while it is in front.
+        let front_tab = self.active_item(cx).and_then(|item| item.rail_entry(cx));
+        let plugins_here = front_tab == Some("plugins");
+        // asherin.chat, search, the ledger and reading open from the settings
+        // menu, so while one of them is the room, settings is where you are.
+        let settings_here =
+            front_tab == Some("settings") || (in_noah_room && !pages_here && !board_here);
+        let settings_text = if settings_here {
+            noah_palette::selected_text()
+        } else {
+            noah_palette::rail_settings_text()
+        };
 
         let room_entry =
             |room: Room, glyph: IconName, caption: &'static str, cx: &mut Context<Self>| {
                 let is_active = room == active_room
                     && (!in_noah_room
-                        || matches!(room, Room::Browser | Room::Mission | Room::Device));
+                        || matches!(room, Room::Browser | Room::Mission | Room::Device))
+                    && !(room == Room::Write && front_tab.is_some());
                 let badge = self.room_badge(room, window, cx);
                 let label = noah_i18n::t(cx, room.label());
                 let tooltip_label: SharedString = match &badge {
@@ -594,7 +608,7 @@ impl Workspace {
                     "plugins",
                     IconName::RoomPlugins,
                     "plugins",
-                    false,
+                    plugins_here,
                     "plugins",
                     Box::new(zed_actions::Extensions::default()),
                 ))
@@ -665,74 +679,84 @@ impl Workspace {
                 )
             })
             .child(
-                ButtonLike::new("settings")
-                    .full_width()
-                    .height(px(49.).into())
-                    .child(
-                        v_flex()
-                            .relative()
-                            .w_full()
-                            .items_center()
-                            .gap(px(2.))
-                            .text_color(noah_palette::rail_settings_text())
-                            .child(
-                                Icon::new(IconName::RoomSettings)
-                                    .size(IconSize::Custom(rems_from_px(17_f32)))
-                                    .color(Color::Custom(noah_palette::rail_settings_text())),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .child("settings"),
-                            )
-                            // A key that stopped working matters more than
-                            // notices that focus or silent mode are holding,
-                            // and both are dealt with in settings.
-                            .when(keys_failing || notices_held, |this| {
-                                this.child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .right(px(13.))
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .bg(if keys_failing {
-                                            cx.theme().status().error
-                                        } else {
-                                            noah_palette::rail_text()
-                                        }),
-                                )
-                            }),
-                    )
-                    .tooltip(move |_window, cx| {
-                        let text: SharedString = if let [(provider, _)] = failing_keys.as_slice() {
-                            format!("settings · the {provider} key isn't working").into()
-                        } else if keys_failing {
-                            let providers = failing_keys
-                                .iter()
-                                .map(|(provider, _)| provider.as_ref())
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            format!("settings · keys for {providers} aren't working").into()
-                        } else if notices_held {
-                            noah_i18n::t(cx, "settings · notices are waiting").into()
-                        } else {
-                            noah_i18n::t(cx, "settings").into()
-                        };
-                        Tooltip::simple(text, cx)
+                div()
+                    .w_full()
+                    .rounded(px(8.))
+                    .when(settings_here, |this| {
+                        this.bg(noah_palette::selected_background())
                     })
-                    .on_click(move |_, window, cx| {
-                        let action: Box<dyn Action> = if keys_failing {
-                            Box::new(zed_actions::OpenSettingsAt {
-                                path: "llm_providers".into(),
-                                target: None,
+                    .child(
+                        ButtonLike::new("settings")
+                            .full_width()
+                            .height(px(49.).into())
+                            .child(
+                                v_flex()
+                                    .relative()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .text_color(settings_text)
+                                    .child(
+                                        Icon::new(IconName::RoomSettings)
+                                            .size(IconSize::Custom(rems_from_px(17_f32)))
+                                            .color(Color::Custom(settings_text)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .line_height(px(16.))
+                                            .child("settings"),
+                                    )
+                                    // A key that stopped working matters more than
+                                    // notices that focus or silent mode are holding,
+                                    // and both are dealt with in settings.
+                                    .when(keys_failing || notices_held, |this| {
+                                        this.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .right(px(13.))
+                                                .size(px(6.))
+                                                .rounded_full()
+                                                .bg(if keys_failing {
+                                                    cx.theme().status().error
+                                                } else {
+                                                    noah_palette::rail_text()
+                                                }),
+                                        )
+                                    }),
+                            )
+                            .tooltip(move |_window, cx| {
+                                let text: SharedString = if let [(provider, _)] =
+                                    failing_keys.as_slice()
+                                {
+                                    format!("settings · the {provider} key isn't working").into()
+                                } else if keys_failing {
+                                    let providers = failing_keys
+                                        .iter()
+                                        .map(|(provider, _)| provider.as_ref())
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    format!("settings · keys for {providers} aren't working").into()
+                                } else if notices_held {
+                                    noah_i18n::t(cx, "settings · notices are waiting").into()
+                                } else {
+                                    noah_i18n::t(cx, "settings").into()
+                                };
+                                Tooltip::simple(text, cx)
                             })
-                        } else {
-                            Box::new(zed_actions::OpenSettings)
-                        };
-                        window.dispatch_action(action, cx);
-                    }),
+                            .on_click(move |_, window, cx| {
+                                let action: Box<dyn Action> = if keys_failing {
+                                    Box::new(zed_actions::OpenSettingsAt {
+                                        path: "llm_providers".into(),
+                                        target: None,
+                                    })
+                                } else {
+                                    Box::new(zed_actions::OpenSettings)
+                                };
+                                window.dispatch_action(action, cx);
+                            }),
+                    ),
             );
 
         // The photo shows through a dark veil that lifts around the lotus,

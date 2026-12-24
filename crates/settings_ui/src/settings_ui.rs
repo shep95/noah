@@ -4895,6 +4895,10 @@ impl Item for SettingsWindow {
         "settings".into()
     }
 
+    fn rail_entry(&self) -> Option<&'static str> {
+        Some("settings")
+    }
+
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
         Some(Icon::new(IconName::RoomSettings))
     }

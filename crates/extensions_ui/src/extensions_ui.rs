@@ -1398,7 +1398,7 @@ impl Render for ExtensionsPage {
                             .child(
                                 v_flex()
                                     .flex_1()
-                                    .min_w(rems_from_px(200.))
+                                    .min_w(rems_from_px(200_f32))
                                     .gap_0p5()
                                     .child(Headline::new("Extensions").size(HeadlineSize::Large))
                                     // noah has no catalog of its own; saying
@@ -1564,6 +1564,10 @@ impl Item for ExtensionsPage {
 
     fn telemetry_event_text(&self) -> Option<&'static str> {
         Some("Extensions Page Opened")
+    }
+
+    fn rail_entry(&self) -> Option<&'static str> {
+        Some("plugins")
     }
 
     fn show_toolbar(&self) -> bool {
