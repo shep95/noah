@@ -1,3 +1,4 @@
+use crate::key_check::KeyProbe;
 use anyhow::Result;
 
 use credentials_provider::CredentialsProvider;
@@ -41,6 +42,9 @@ pub struct OpenRouterLanguageModelProvider {
     state: Entity<State>,
 }
 
+const KEY_CHECK_NAME: &str = "OpenRouter";
+const KEY_PAGE: &str = "https://openrouter.ai/keys";
+
 pub struct State {
     api_key_state: ApiKeyState,
     credentials_provider: Arc<dyn CredentialsProvider>,
@@ -66,7 +70,9 @@ impl State {
         );
 
         cx.spawn(async move |this, cx| {
-            let result = task.await?;
+            let result = task.await;
+            this.update(cx, |this, cx| this.watch_key(cx)).ok();
+            let result = result?;
             this.update(cx, |this, cx| this.restart_fetch_models_task(cx))
                 .ok();
             Ok(result)
@@ -85,10 +91,25 @@ impl State {
 
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            this.update(cx, |this, cx| this.restart_fetch_models_task(cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                this.restart_fetch_models_task(cx);
+                this.watch_key(cx);
+            })
+            .ok();
             result
         })
+    }
+
+    /// Has noah check the saved key, so a bad one shows up when it is pasted
+    /// rather than in the middle of a chat.
+    fn watch_key(&self, cx: &mut Context<Self>) {
+        let api_url = OpenRouterLanguageModelProvider::api_url(cx);
+        let probe = self.api_key_state.key(&api_url).map(|key| {
+            // The model list answers without a key, so the key's own page
+            // is asked instead.
+            KeyProbe::bearer(format!("{api_url}/key"), key, KEY_PAGE)
+        });
+        crate::key_check::watch(KEY_CHECK_NAME, probe, cx.entity_id(), cx);
     }
 
     fn fetch_models(
@@ -271,13 +292,18 @@ impl LanguageModelProvider for OpenRouterLanguageModelProvider {
     }
 
     fn settings_view(&self, cx: &mut App) -> Option<ProviderSettingsView> {
+        let status = crate::key_check::status(KEY_CHECK_NAME, cx);
         let state = self.state.read(cx);
-        Some(ProviderSettingsView::ApiKey(ApiKeyConfiguration::new(
+        let configuration = ApiKeyConfiguration::new(
             state.api_key_state.has_key(),
             state.api_key_state.is_from_env_var(),
             state.api_key_state.env_var_name().clone(),
-            "https://openrouter.ai/keys".into(),
-        )))
+            KEY_PAGE.into(),
+        );
+        Some(ProviderSettingsView::ApiKey(match status {
+            Some(status) => configuration.status(status),
+            None => configuration,
+        }))
     }
 
     fn set_api_key(&self, api_key: Option<String>, cx: &mut App) -> Task<Result<()>> {

@@ -1,3 +1,4 @@
+use crate::key_check::KeyProbe;
 use anyhow::Result;
 use collections::BTreeMap;
 use credentials_provider::CredentialsProvider;
@@ -37,6 +38,9 @@ pub struct XAiLanguageModelProvider {
     state: Entity<State>,
 }
 
+const KEY_CHECK_NAME: &str = "xAI";
+const KEY_PAGE: &str = "https://console.x.ai/team/default/api-keys";
+
 pub struct State {
     api_key_state: ApiKeyState,
     credentials_provider: Arc<dyn CredentialsProvider>,
@@ -50,24 +54,45 @@ impl State {
     fn set_api_key(&mut self, api_key: Option<String>, cx: &mut Context<Self>) -> Task<Result<()>> {
         let credentials_provider = self.credentials_provider.clone();
         let api_url = XAiLanguageModelProvider::api_url(cx);
-        self.api_key_state.store(
+        let task = self.api_key_state.store(
             api_url,
             api_key,
             |this| &mut this.api_key_state,
             credentials_provider,
             cx,
-        )
+        );
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| this.watch_key(cx)).ok();
+            result
+        })
     }
 
     fn authenticate(&mut self, cx: &mut Context<Self>) -> Task<Result<(), AuthenticateError>> {
         let credentials_provider = self.credentials_provider.clone();
         let api_url = XAiLanguageModelProvider::api_url(cx);
-        self.api_key_state.load_if_needed(
+        let task = self.api_key_state.load_if_needed(
             api_url,
             |this| &mut this.api_key_state,
             credentials_provider,
             cx,
-        )
+        );
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| this.watch_key(cx)).ok();
+            result
+        })
+    }
+
+    /// Has noah check the saved key, so a bad one shows up when it is pasted
+    /// rather than in the middle of a chat.
+    fn watch_key(&self, cx: &mut Context<Self>) {
+        let api_url = XAiLanguageModelProvider::api_url(cx);
+        let probe = self
+            .api_key_state
+            .key(&api_url)
+            .map(|key| KeyProbe::bearer(format!("{api_url}/models"), key, KEY_PAGE));
+        crate::key_check::watch(KEY_CHECK_NAME, probe, cx.entity_id(), cx);
     }
 }
 
@@ -192,13 +217,18 @@ impl LanguageModelProvider for XAiLanguageModelProvider {
     }
 
     fn settings_view(&self, cx: &mut App) -> Option<ProviderSettingsView> {
+        let status = crate::key_check::status(KEY_CHECK_NAME, cx);
         let state = self.state.read(cx);
-        Some(ProviderSettingsView::ApiKey(ApiKeyConfiguration::new(
+        let configuration = ApiKeyConfiguration::new(
             state.api_key_state.has_key(),
             state.api_key_state.is_from_env_var(),
             state.api_key_state.env_var_name().clone(),
-            "https://console.x.ai/team/default/api-keys".into(),
-        )))
+            KEY_PAGE.into(),
+        );
+        Some(ProviderSettingsView::ApiKey(match status {
+            Some(status) => configuration.status(status),
+            None => configuration,
+        }))
     }
 
     fn set_api_key(&self, api_key: Option<String>, cx: &mut App) -> Task<Result<()>> {

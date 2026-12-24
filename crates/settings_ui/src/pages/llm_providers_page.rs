@@ -231,6 +231,9 @@ fn render_api_key_providers_item(
             ApiKeyStatus::Failed(message) => Label::new(message)
                 .size(LabelSize::Small)
                 .color(Color::Error),
+            ApiKeyStatus::Unsure(message) => Label::new(message)
+                .size(LabelSize::Small)
+                .color(Color::Warning),
         });
         return v_flex()
             .gap_2()

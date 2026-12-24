@@ -728,6 +728,13 @@ fn main() {
             cx,
         );
         language_models::init(app_state.user_store.clone(), app_state.client.clone(), cx);
+        if let Some(key_checks) = language_models::key_check::key_checks(cx) {
+            cx.observe(&key_checks, |key_checks, cx| {
+                let failing = key_checks.read(cx).failing();
+                workspace::set_key_alerts(failing, cx);
+            })
+            .detach();
+        }
         acp_tools::init(cx);
         zed::telemetry_log::init(cx);
         zed::remote_debug::init(cx);

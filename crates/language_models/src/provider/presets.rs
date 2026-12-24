@@ -590,16 +590,24 @@ fn parse_models(body: &str) -> Result<Vec<PresetModel>> {
 
 enum ModelListResponse {
     Listed(Vec<PresetModel>),
-    KeyRejected,
+    /// The answer was about the key itself: refused, or its account can't pay.
+    KeyRefused {
+        status: u16,
+        body: String,
+    },
+    Unreachable,
     Unavailable(String),
 }
 
 fn read_model_list_response(status: u16, body: &str) -> ModelListResponse {
-    if matches!(status, 401 | 403) {
-        return ModelListResponse::KeyRejected;
+    if (401..=403).contains(&status) {
+        return ModelListResponse::KeyRefused {
+            status,
+            body: body.to_string(),
+        };
     }
     if !(200..300).contains(&status) {
-        return ModelListResponse::Unavailable(format!("status {status}"));
+        return ModelListResponse::Unavailable(crate::key_check::plain_status_reason(status));
     }
     match parse_models(body) {
         Ok(models) => ModelListResponse::Listed(models),
@@ -627,7 +635,10 @@ async fn fetch_model_list(
     .await;
     match result {
         Ok((status, body)) => read_model_list_response(status, &body),
-        Err(error) => ModelListResponse::Unavailable(format!("{error:#}")),
+        Err(error) => {
+            log::warn!("asking {api_url} for its models: {error:#}");
+            ModelListResponse::Unreachable
+        }
     }
 }
 
@@ -643,7 +654,12 @@ enum ModelListState {
     BuiltIn {
         reason: Option<SharedString>,
     },
-    KeyRejected,
+    /// The server couldn't be reached, so the fallback list is in use.
+    Unreachable,
+    KeyRejected {
+        status: u16,
+        body: String,
+    },
 }
 
 fn resolve_model_list(
@@ -658,7 +674,10 @@ fn resolve_model_list(
                 reason: Some("it listed no chat models".into()),
             },
         ),
-        ModelListResponse::KeyRejected => (Vec::new(), ModelListState::KeyRejected),
+        ModelListResponse::KeyRefused { status, body } => {
+            (Vec::new(), ModelListState::KeyRejected { status, body })
+        }
+        ModelListResponse::Unreachable => (preset.fallback(), ModelListState::Unreachable),
         ModelListResponse::Unavailable(reason) => (
             preset.fallback(),
             ModelListState::BuiltIn {
@@ -675,6 +694,10 @@ fn default_model_of<'a>(preset: &Preset, models: &'a [PresetModel]) -> Option<&'
         .find_map(|(fallback_id, _)| models.iter().find(|model| model.id == *fallback_id))
         .or_else(|| models.first())
 }
+
+/// Keys go bad when they are revoked or an account runs dry, which nobody
+/// announces.
+const MODEL_LIST_RECHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 fn is_offline(cx: &App) -> bool {
     crate::AllLanguageModelSettings::get_global(cx).offline
@@ -744,39 +767,58 @@ impl State {
         self.fetch_models_task = None;
         if is_offline(cx) {
             self.model_list_state = ModelListState::Offline;
-            cx.notify();
+            self.publish_status(cx);
             return;
         }
         let Some(api_key) = self.api_key_state.key(&api_url) else {
             self.model_list_state = ModelListState::Idle;
-            cx.notify();
+            self.publish_status(cx);
             return;
         };
         if !preset.lists_models {
             self.available_models = preset.fallback();
             self.model_list_state = ModelListState::BuiltIn { reason: None };
-            cx.notify();
+            self.publish_status(cx);
             return;
         }
         self.model_list_state = ModelListState::Fetching;
         let http_client = self.http_client.clone();
+        // The list is asked for again now and then, which also notices a key
+        // that has been revoked or an account that has run dry since.
         self.fetch_models_task = Some(cx.spawn(async move |this, cx| {
-            let response = fetch_model_list(http_client.as_ref(), &api_url, &api_key).await;
-            if let ModelListResponse::Unavailable(reason) = &response {
-                log::warn!(
-                    "{} didn't list its models, using noah's built-in list: {reason}",
-                    preset.name
-                );
+            loop {
+                let response = fetch_model_list(http_client.as_ref(), &api_url, &api_key).await;
+                if let ModelListResponse::Unavailable(reason) = &response {
+                    log::warn!(
+                        "{} didn't list its models, using noah's built-in list: {reason}",
+                        preset.name
+                    );
+                }
+                let (models, model_list_state) = resolve_model_list(preset, response);
+                let updated = this.update(cx, |this, cx| {
+                    this.available_models = models;
+                    this.model_list_state = model_list_state;
+                    this.publish_status(cx);
+                });
+                if updated.is_err() {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(MODEL_LIST_RECHECK_EVERY)
+                    .await;
             }
-            let (models, model_list_state) = resolve_model_list(preset, response);
-            this.update(cx, |this, cx| {
-                this.available_models = models;
-                this.model_list_state = model_list_state;
-                this.fetch_models_task = None;
-                cx.notify();
-            })
-            .ok();
         }));
+        self.publish_status(cx);
+    }
+
+    /// Shares what noah knows about the key with the rest of noah, and
+    /// redraws.
+    fn publish_status(&self, cx: &mut Context<Self>) {
+        let status = match self.model_list_state {
+            ModelListState::Idle => None,
+            _ => Some(self.status()),
+        };
+        crate::key_check::report(self.preset.name, status, cx);
         cx.notify();
     }
 
@@ -786,8 +828,15 @@ impl State {
         let models = if count == 1 { "model" } else { "models" };
         match &self.model_list_state {
             ModelListState::Idle | ModelListState::Fetching => ApiKeyStatus::Checking,
-            ModelListState::Offline => ApiKeyStatus::Failed(
-                format!("offline mode is on, so noah doesn't contact {name}").into(),
+            ModelListState::Offline => ApiKeyStatus::Unsure(
+                format!("Offline mode is on, so noah doesn't contact {name}.").into(),
+            ),
+            ModelListState::Unreachable => ApiKeyStatus::Unsure(
+                format!(
+                    "{count} built-in {models}. {}",
+                    crate::key_check::unreachable_message(self.preset.api_url)
+                )
+                .into(),
             ),
             ModelListState::Listed => {
                 ApiKeyStatus::Working(format!("Connected to {name} · {count} {models}").into())
@@ -801,13 +850,17 @@ impl State {
                 format!("{count} built-in {models} ({name} didn't list its own models: {reason})")
                     .into(),
             ),
-            ModelListState::KeyRejected => ApiKeyStatus::Failed(
-                format!(
-                    "{name} didn't accept this API key. Check it at {}.",
-                    self.preset.api_key_url
+            ModelListState::KeyRejected { status, body } => {
+                let key = self.api_key_state.key(&self.api_url());
+                crate::key_check::explain_answer(
+                    name,
+                    *status,
+                    body,
+                    key.as_deref().unwrap_or_default(),
+                    self.preset.api_key_url,
+                    &format!("{}/models", self.preset.api_url),
                 )
-                .into(),
-            ),
+            }
         }
     }
 }
@@ -1225,11 +1278,11 @@ mod tests {
 
     #[test]
     fn rejected_key_offers_no_models() {
-        for status in [401, 403] {
+        for status in [401, 402, 403] {
             let (models, state) =
                 resolve_model_list(preset("groq"), read_model_list_response(status, ""));
             assert!(models.is_empty());
-            assert_eq!(state, ModelListState::KeyRejected);
+            assert!(matches!(state, ModelListState::KeyRejected { .. }));
         }
     }
 

@@ -180,6 +180,22 @@ pub(crate) fn room_actions(div: Div, cx: &mut Context<Workspace>) -> Div {
 
 struct CaptureNotification;
 
+/// AI providers whose API key has stopped working, with why. Kept here so the
+/// rail can flag them without knowing about AI providers.
+struct KeyAlerts(Vec<(SharedString, SharedString)>);
+
+impl gpui::Global for KeyAlerts {}
+
+pub fn set_key_alerts(alerts: Vec<(SharedString, SharedString)>, cx: &mut App) {
+    let changed = cx
+        .try_global::<KeyAlerts>()
+        .is_none_or(|current| current.0 != alerts);
+    if changed {
+        cx.set_global(KeyAlerts(alerts));
+        cx.refresh_windows();
+    }
+}
+
 pub fn open_studio(cx: &mut App) -> anyhow::Result<()> {
     let directory = paths::data_dir().join("studio");
     std::fs::create_dir_all(&directory)?;
@@ -448,6 +464,11 @@ impl Workspace {
         let focus = quiet == QuietMode::Focus;
         let silent = quiet == QuietMode::Silent;
         let notices_held = self.held_notification_count() > 0 && quiet != QuietMode::Off;
+        let failing_keys = cx
+            .try_global::<KeyAlerts>()
+            .map(|alerts| alerts.0.clone())
+            .unwrap_or_default();
+        let keys_failing = !failing_keys.is_empty();
         let active_room = self.active_room(cx);
         let room_folder = self.noah_room_folder(cx);
         let in_noah_room = room_folder.is_some();
@@ -612,9 +633,10 @@ impl Workspace {
                                     .line_height(px(16.))
                                     .child("settings"),
                             )
-                            // Focus and silent mode live in this menu, so
-                            // notices they hold are flagged here.
-                            .when(notices_held, |this| {
+                            // A key that stopped working matters more than
+                            // notices that focus or silent mode are holding,
+                            // and both are dealt with in settings.
+                            .when(keys_failing || notices_held, |this| {
                                 this.child(
                                     div()
                                         .absolute()
@@ -622,22 +644,41 @@ impl Workspace {
                                         .right(px(13.))
                                         .size(px(6.))
                                         .rounded_full()
-                                        .bg(noah_palette::rail_text()),
+                                        .bg(if keys_failing {
+                                            cx.theme().status().error
+                                        } else {
+                                            noah_palette::rail_text()
+                                        }),
                                 )
                             }),
                     )
                     .tooltip(move |_window, cx| {
-                        Tooltip::simple(
-                            if notices_held {
-                                noah_i18n::t(cx, "settings · notices are waiting")
-                            } else {
-                                noah_i18n::t(cx, "settings")
-                            },
-                            cx,
-                        )
+                        let text: SharedString = if let [(provider, _)] = failing_keys.as_slice() {
+                            format!("settings · the {provider} key isn't working").into()
+                        } else if keys_failing {
+                            let providers = failing_keys
+                                .iter()
+                                .map(|(provider, _)| provider.as_ref())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!("settings · keys for {providers} aren't working").into()
+                        } else if notices_held {
+                            noah_i18n::t(cx, "settings · notices are waiting").into()
+                        } else {
+                            noah_i18n::t(cx, "settings").into()
+                        };
+                        Tooltip::simple(text, cx)
                     })
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(zed_actions::OpenSettings), cx);
+                    .on_click(move |_, window, cx| {
+                        let action: Box<dyn Action> = if keys_failing {
+                            Box::new(zed_actions::OpenSettingsAt {
+                                path: "llm_providers".into(),
+                                target: None,
+                            })
+                        } else {
+                            Box::new(zed_actions::OpenSettings)
+                        };
+                        window.dispatch_action(action, cx);
                     }),
             );
 

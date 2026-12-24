@@ -1,5 +1,6 @@
 pub mod telemetry;
 
+use crate::key_check::KeyProbe;
 use anthropic::{ANTHROPIC_API_URL, AnthropicError, AnthropicModelMode};
 use anyhow::Result;
 use collections::BTreeMap;
@@ -46,6 +47,9 @@ static API_KEY_ENV_VAR: LazyLock<EnvVar> = env_var!(API_KEY_ENV_VAR_NAME);
 pub(crate) const RESERVED_HEADER_NAMES: &[&str] =
     &["X-Api-Key", "Anthropic-Version", "Anthropic-Beta"];
 
+const KEY_CHECK_NAME: &str = "Anthropic";
+const KEY_PAGE: &str = "https://console.anthropic.com/settings/keys";
+
 pub struct State {
     api_key_state: ApiKeyState,
     credentials_provider: Arc<dyn CredentialsProvider>,
@@ -77,6 +81,7 @@ impl State {
                 this.update(cx, |this, cx| this.restart_fetch_models_task(cx))
                     .ok();
             }
+            this.update(cx, |this, cx| this.watch_key(cx)).ok();
             result
         })
     }
@@ -97,8 +102,25 @@ impl State {
                 this.update(cx, |this, cx| this.restart_fetch_models_task(cx))
                     .ok();
             }
+            this.update(cx, |this, cx| this.watch_key(cx)).ok();
             result
         })
+    }
+
+    /// Has noah check the saved key, so a bad one shows up when it is pasted
+    /// rather than in the middle of a chat.
+    fn watch_key(&self, cx: &mut Context<Self>) {
+        let api_url = AnthropicLanguageModelProvider::api_url(cx);
+        let probe = self.api_key_state.key(&api_url).map(|key| KeyProbe {
+            url: format!("{api_url}/v1/models?limit=1000"),
+            headers: vec![
+                ("x-api-key", key.to_string()),
+                ("anthropic-version", "2023-06-01".to_string()),
+            ],
+            key,
+            key_page: KEY_PAGE,
+        });
+        crate::key_check::watch(KEY_CHECK_NAME, probe, cx.entity_id(), cx);
     }
 
     fn fetch_models(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
@@ -276,13 +298,18 @@ impl LanguageModelProvider for AnthropicLanguageModelProvider {
     }
 
     fn settings_view(&self, cx: &mut App) -> Option<ProviderSettingsView> {
+        let status = crate::key_check::status(KEY_CHECK_NAME, cx);
         let state = self.state.read(cx);
-        Some(ProviderSettingsView::ApiKey(ApiKeyConfiguration::new(
+        let configuration = ApiKeyConfiguration::new(
             state.api_key_state.has_key(),
             state.api_key_state.is_from_env_var(),
             state.api_key_state.env_var_name().clone(),
-            "https://console.anthropic.com/settings/keys".into(),
-        )))
+            KEY_PAGE.into(),
+        );
+        Some(ProviderSettingsView::ApiKey(match status {
+            Some(status) => configuration.status(status),
+            None => configuration,
+        }))
     }
 
     fn set_api_key(&self, api_key: Option<String>, cx: &mut App) -> Task<Result<()>> {

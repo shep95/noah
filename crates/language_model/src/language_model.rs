@@ -541,7 +541,11 @@ impl ApiKeyConfiguration {
 pub enum ApiKeyStatus {
     Checking,
     Working(SharedString),
+    /// The key itself doesn't work: it was refused, or its account can't pay.
     Failed(SharedString),
+    /// Whether the key works couldn't be told, as when the provider couldn't
+    /// be reached or offline mode is on.
+    Unsure(SharedString),
 }
 
 /// A live snapshot of a single-API-key provider's credential state, used by the

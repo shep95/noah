@@ -168,42 +168,57 @@ fn parse_models(body: &str) -> Result<Vec<VeniceModel>> {
         .collect())
 }
 
+const KEY_PAGE: &str = "https://venice.ai/settings/api";
+
+/// Keys go bad when they are revoked or an account runs dry, which nobody
+/// announces.
+const MODEL_LIST_RECHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Venice's models, or what its answer says about the key when there are
+/// none to show.
 async fn list_models(
     http_client: &dyn HttpClient,
     api_url: &str,
     api_key: &str,
-) -> Result<Vec<VeniceModel>> {
+) -> Result<Vec<VeniceModel>, ApiKeyStatus> {
+    let url = format!("{api_url}/models?type=all");
     let request = HttpRequest::builder()
         .method(Method::GET)
-        .uri(format!("{api_url}/models?type=all"))
+        .uri(url.as_str())
         .header("Accept", "application/json")
         .header("Authorization", format!("Bearer {api_key}"))
-        .body(AsyncBody::default())?;
-    let mut response = http_client
-        .send(request)
-        .await
-        .with_context(|| format!("couldn't reach Venice at {api_url}"))?;
+        .body(AsyncBody::default())
+        .map_err(|error| ApiKeyStatus::Unsure(format!("{error:#}").into()))?;
+    let mut response = http_client.send(request).await.map_err(|error| {
+        log::warn!("asking Venice for its models: {error:#}");
+        ApiKeyStatus::Unsure(crate::key_check::unreachable_message(&url).into())
+    })?;
     let mut body = String::new();
     response
         .body_mut()
         .take(MAX_MODEL_LIST_BYTES + 1)
         .read_to_string(&mut body)
-        .await?;
-    anyhow::ensure!(
-        body.len() as u64 <= MAX_MODEL_LIST_BYTES,
-        "Venice's model list is larger than {MAX_MODEL_LIST_BYTES} bytes, so it wasn't used"
-    );
-    if matches!(response.status().as_u16(), 401 | 403) {
-        anyhow::bail!("Venice didn't accept this API key. Check it at venice.ai/settings/api.");
+        .await
+        .map_err(|error| {
+            ApiKeyStatus::Unsure(format!("Venice's answer couldn't be read: {error:#}").into())
+        })?;
+    if body.len() as u64 > MAX_MODEL_LIST_BYTES {
+        return Err(ApiKeyStatus::Unsure(
+            format!(
+                "Venice's model list is larger than {MAX_MODEL_LIST_BYTES} bytes, so it wasn't used."
+            )
+            .into(),
+        ));
     }
+    let status = response.status().as_u16();
     if !response.status().is_success() {
-        anyhow::bail!(
-            "Venice refused the model list request ({}): {}",
-            response.status(),
-            body.trim()
-        );
+        return Err(crate::key_check::explain_answer(
+            "Venice", status, &body, api_key, KEY_PAGE, &url,
+        ));
     }
-    parse_models(&body)
+    parse_models(&body).map_err(|error| {
+        ApiKeyStatus::Unsure(format!("Venice's model list couldn't be read: {error:#}").into())
+    })
 }
 
 fn default_model_of(models: &[VeniceModel]) -> Option<&VeniceModel> {
@@ -225,8 +240,10 @@ pub struct State {
     available_models: Vec<VeniceModel>,
     /// Why the model list is empty when a key is set, shown under the key in
     /// settings so a rejected key or unreachable server is not silent.
-    models_error: Option<SharedString>,
+    models_error: Option<ApiKeyStatus>,
     fetch_models_task: Option<Task<()>>,
+    /// Whether the current key has had an answer yet.
+    models_checked: bool,
 }
 
 impl State {
@@ -274,37 +291,78 @@ impl State {
         if crate::AllLanguageModelSettings::get_global(cx).offline {
             self.available_models.clear();
             self.fetch_models_task = None;
-            self.models_error = Some("offline mode is on, so noah doesn't contact Venice".into());
-            cx.notify();
+            self.models_error = Some(ApiKeyStatus::Unsure(
+                "Offline mode is on, so noah doesn't contact Venice.".into(),
+            ));
+            self.publish_status(cx);
             return;
         }
         let Some(api_key) = self.api_key_state.key(&api_url) else {
             self.available_models.clear();
             self.fetch_models_task = None;
+            crate::key_check::report("Venice", None, cx);
             cx.notify();
             return;
         };
         let http_client = self.http_client.clone();
+        // Asked again now and then, which also notices a key that has been
+        // revoked or an account that has run dry since.
         self.fetch_models_task = Some(cx.spawn(async move |this, cx| {
-            let models = list_models(http_client.as_ref(), &api_url, &api_key).await;
-            this.update(cx, |this, cx| {
-                match models {
-                    Ok(models) if models.is_empty() => {
-                        this.available_models.clear();
-                        this.models_error = Some("Venice returned no text models.".into());
+            loop {
+                let models = list_models(http_client.as_ref(), &api_url, &api_key).await;
+                let updated = this.update(cx, |this, cx| {
+                    match models {
+                        Ok(models) if models.is_empty() => {
+                            this.available_models.clear();
+                            this.models_error = Some(ApiKeyStatus::Unsure(
+                                "Venice returned no text models.".into(),
+                            ));
+                        }
+                        Ok(models) => {
+                            this.available_models = models;
+                            this.models_error = None;
+                        }
+                        Err(status) => {
+                            this.available_models.clear();
+                            this.models_error = Some(status);
+                        }
                     }
-                    Ok(models) => this.available_models = models,
-                    Err(error) => {
-                        log::error!("failed to load Venice models: {error:#}");
-                        this.available_models.clear();
-                        this.models_error = Some(format!("{error:#}").into());
-                    }
+                    this.models_checked = true;
+                    this.publish_status(cx);
+                });
+                if updated.is_err() {
+                    return;
                 }
-                this.fetch_models_task = None;
-                cx.notify();
-            })
-            .ok();
+                cx.background_executor()
+                    .timer(MODEL_LIST_RECHECK_EVERY)
+                    .await;
+            }
         }));
+        self.models_checked = false;
+        self.publish_status(cx);
+    }
+
+    fn status(&self) -> ApiKeyStatus {
+        if let Some(status) = &self.models_error {
+            status.clone()
+        } else if !self.models_checked {
+            ApiKeyStatus::Checking
+        } else {
+            let count = self.available_models.len();
+            ApiKeyStatus::Working(
+                format!(
+                    "Connected to Venice · {count} model{}",
+                    if count == 1 { "" } else { "s" }
+                )
+                .into(),
+            )
+        }
+    }
+
+    /// Shares what noah knows about the key with the rest of noah, and
+    /// redraws.
+    fn publish_status(&self, cx: &mut Context<Self>) {
+        crate::key_check::report("Venice", Some(self.status()), cx);
         cx.notify();
     }
 }
@@ -343,6 +401,7 @@ impl VeniceLanguageModelProvider {
                 available_models: Vec::new(),
                 models_error: None,
                 fetch_models_task: None,
+                models_checked: false,
             }
         });
         Self { http_client, state }
@@ -446,26 +505,13 @@ impl LanguageModelProvider for VeniceLanguageModelProvider {
 
     fn settings_view(&self, cx: &mut App) -> Option<ProviderSettingsView> {
         let state = self.state.read(cx);
-        let status = if let Some(error) = &state.models_error {
-            ApiKeyStatus::Failed(error.clone())
-        } else if state.fetch_models_task.is_some() {
-            ApiKeyStatus::Checking
-        } else {
-            let count = state.available_models.len();
-            ApiKeyStatus::Working(
-                format!(
-                    "Connected to Venice · {count} model{}",
-                    if count == 1 { "" } else { "s" }
-                )
-                .into(),
-            )
-        };
+        let status = state.status();
         Some(ProviderSettingsView::ApiKey(
             ApiKeyConfiguration::new(
                 state.api_key_state.has_key(),
                 state.api_key_state.is_from_env_var(),
                 state.api_key_state.env_var_name().clone(),
-                "https://venice.ai/settings/api".into(),
+                KEY_PAGE.into(),
             )
             .status(status),
         ))
